@@ -14,6 +14,7 @@ import '../api/deepseek_api.dart';
 import '../core/api_exception.dart';
 import '../core/app_log.dart';
 import '../core/service_locator.dart';
+import '../core/web_sms_login.dart';
 import '../core/web_session.dart';
 import '../core/wechat_qr.dart';
 import '../widgets/skeleton.dart';
@@ -132,11 +133,14 @@ class _LoginPageState extends State<LoginPage>
       _errorMessage = null;
     });
     try {
-      await deepSeekApi.loginBySms(
-        mobile: _phoneController.text.trim(),
+      // 接口本身要过 PoW 与请求体加密，交给隐藏网页去提交；
+      // 界面这一侧仍然只有原生输入框。
+      final token = await WebSmsLogin.submit(
+        context,
+        phone: _phoneController.text.trim(),
         code: _codeController.text.trim(),
       );
-      appLog.info('Auth', '短信验证码登录成功');
+      await deepSeekApi.login(token);
       if (mounted) widget.onLogin();
     } on ApiException catch (e) {
       if (!mounted) return;
