@@ -1,5 +1,9 @@
 # DeepSeek Assistant (Unofficial)
 
+[![License: AGPL v3](https://img.shields.io/badge/license-AGPL--3.0-blue.svg)](LICENSE)
+[![Status: community-maintained](https://img.shields.io/badge/status-community--maintained-orange.svg)](#license)
+[![Platform: Android](https://img.shields.io/badge/platform-Android-3DDC84.svg)](#)
+
 English | [简体中文](README.md)
 
 > [!IMPORTANT]
