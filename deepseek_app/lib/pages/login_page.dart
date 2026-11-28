@@ -13,6 +13,7 @@ import 'package:webview_flutter/webview_flutter.dart';
 import '../api/deepseek_api.dart';
 import '../core/api_exception.dart';
 import '../core/service_locator.dart';
+import '../core/web_session.dart';
 import '../widgets/skeleton.dart';
 
 /// 登录页：网页登录与手机号登录两个入口。
@@ -34,6 +35,19 @@ class _LoginPageState extends State<LoginPage> {
   final _phoneController = TextEditingController();
   final _formKey = GlobalKey<FormState>();
   String? _errorMessage;
+
+  /// 进入登录页先把网页会话清干净。
+  ///
+  /// 退出登录时已经清过一次，这里兜底：如果那次因为机型或时序没清掉，
+  /// 官方网页 localStorage 里的旧 userToken 会被轮询到，出现「刚退出又自
+  /// 动登录」。网页登录视图等这个 Future 完成后再加载，避免清到一半又写回去。
+  late final Future<void> _sessionReset;
+
+  @override
+  void initState() {
+    super.initState();
+    _sessionReset = WebSession.clear();
+  }
 
   @override
   void dispose() {
@@ -178,18 +192,29 @@ class _LoginPageState extends State<LoginPage> {
               ),
             Expanded(
               child: _webMode
-                  ? Column(
-                      children: [
-                        const _AutoLoginHint(),
-                        Expanded(child: _WebLoginView(onLoggedIn: _onLoggedIn)),
-                        SafeArea(
-                          top: false,
-                          child: TextButton(
-                            onPressed: _showManualInput,
-                            child: const Text('无法自动获取？手动粘贴凭证'),
-                          ),
-                        ),
-                      ],
+                  ? FutureBuilder<void>(
+                      future: _sessionReset,
+                      builder: (context, snapshot) {
+                        // 会话没清完之前不加载网页，否则旧 cookie 会再登录一次。
+                        if (snapshot.connectionState != ConnectionState.done) {
+                          return const Center(
+                            child: M3Progress(size: 32, strokeWidth: 3),
+                          );
+                        }
+                        return Column(
+                          children: [
+                            const _AutoLoginHint(),
+                            Expanded(child: _WebLoginView(onLoggedIn: _onLoggedIn)),
+                            SafeArea(
+                              top: false,
+                              child: TextButton(
+                                onPressed: _showManualInput,
+                                child: const Text('无法自动获取？手动粘贴凭证'),
+                              ),
+                            ),
+                          ],
+                        );
+                      },
                     )
                   : _buildMobileForm(),
             ),

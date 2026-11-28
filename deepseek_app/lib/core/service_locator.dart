@@ -6,6 +6,7 @@
 import 'package:http/http.dart' as http;
 
 import '../api/deepseek_api.dart';
+import '../api/github_api.dart';
 import 'data_cache.dart';
 import 'token_store.dart';
 
@@ -18,6 +19,9 @@ final DeepSeekApi deepSeekApi = DeepSeekApi(
   client: httpClient,
   store: tokenStore,
 );
+
+/// GitHub 公开数据客户端，只在关于页使用。
+final GitHubApi gitHubApi = GitHubApi(client: httpClient);
 
 /// 本地数据缓存，概览与 API Key 页共用。
 final DataCache dataCache = DataCache(tokenStore: tokenStore);

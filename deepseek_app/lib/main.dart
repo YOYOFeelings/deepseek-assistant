@@ -9,6 +9,7 @@ import 'package:flutter/material.dart';
 import 'core/app_colors.dart';
 import 'core/provenance.dart';
 import 'core/service_locator.dart';
+import 'core/web_session.dart';
 import 'pages/login_page.dart';
 import 'widgets/home_shell.dart';
 
@@ -92,9 +93,16 @@ class _AuthGateState extends State<AuthGate> {
     if (mounted) setState(() => _isLoggedIn = true);
   }
 
-  void _handleLogout() {
-    dataCache.clear();
+  /// 退出登录要把三份状态一起清掉，否则会「退不干净」：
+  /// 1. 内存里的 token；2. 本地缓存快照；3. 内嵌网页的 cookie / localStorage。
+  /// 第 3 点最容易被忽略——网页里的 userToken 还活着，回到登录页就会被轮询到，
+  /// 表现为退出后又自动登录。
+  Future<void> _handleLogout() async {
     setState(() => _isLoggedIn = false);
+    await Future.wait([
+      dataCache.clear(),
+      WebSession.clear(),
+    ]);
   }
 
   @override

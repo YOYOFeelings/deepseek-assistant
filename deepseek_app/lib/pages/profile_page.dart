@@ -9,10 +9,10 @@ import 'package:url_launcher/url_launcher.dart';
 import '../api/deepseek_api.dart';
 import '../core/api_exception.dart';
 import '../core/app_colors.dart';
-import '../core/provenance.dart';
 import '../core/service_locator.dart';
 import '../widgets/account_sheet.dart';
 import '../models/models.dart';
+import 'about_page.dart';
 
 /// 我的页：账号信息、账号管理、数据连接说明、退出登录。
 class ProfilePage extends StatefulWidget {
@@ -76,7 +76,8 @@ class _ProfilePageState extends State<ProfilePage> {
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('退出登录'),
-        content: const Text('退出后需重新在浏览器完成登录，确定吗？'),
+        content: const Text('将清除本机登录凭证、本地缓存和内嵌网页的登录状态，'
+            '下次需要重新登录。确定退出吗？'),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(ctx),
@@ -95,85 +96,12 @@ class _ProfilePageState extends State<ProfilePage> {
     );
   }
 
-  Future<void> _openUrl(String url) async {
-    final uri = Uri.parse(url);
-    if (await canLaunchUrl(uri)) {
-      await launchUrl(uri, mode: LaunchMode.externalApplication);
-    }
-  }
-
-  /// 关于页同时承担署名作用：作者、协议、仓库地址都在这里固定展示。
-  void _showAbout() {
-    showDialog<void>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('关于'),
-        content: SingleChildScrollView(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Text(
-                '${Provenance.appName} v${Provenance.appVersion}',
-                style: Theme.of(ctx).textTheme.titleMedium,
-              ),
-              const SizedBox(height: 12),
-              _aboutRow(ctx, '作者', Provenance.ownerDisplay),
-              _aboutRow(ctx, '协议', Provenance.licenseId),
-              _aboutRow(ctx, '仓库', 'github.com/YOYOFeelings/deepseek-assistant'),
-              const SizedBox(height: 8),
-              Text(
-                Provenance.notice,
-                style: Theme.of(ctx).textTheme.bodySmall,
-              ),
-              const SizedBox(height: 12),
-              Text(
-                Provenance.stamp,
-                style: Theme.of(ctx).textTheme.labelSmall?.copyWith(
-                      color: Theme.of(ctx).colorScheme.outline,
-                    ),
-              ),
-            ],
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => _openUrl(Provenance.licenseRepoUrl),
-            child: const Text('许可证全文'),
-          ),
-          TextButton(
-            onPressed: () => _openUrl(Provenance.repository),
-            child: const Text('源码仓库'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('关闭'),
-          ),
-        ],
-      ),
+  /// 关于页同时承担署名作用：作者、协议、仓库地址、贡献者都在那里固定展示。
+  void _openAbout() {
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(builder: (_) => const AboutPage()),
     );
   }
-
-  Widget _aboutRow(BuildContext ctx, String label, String value) => Padding(
-        padding: const EdgeInsets.only(bottom: 6),
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            SizedBox(
-              width: 44,
-              child: Text(
-                label,
-                style: Theme.of(ctx).textTheme.bodySmall?.copyWith(
-                      color: Theme.of(ctx).colorScheme.outline,
-                    ),
-              ),
-            ),
-            Expanded(
-              child: Text(value, style: Theme.of(ctx).textTheme.bodyMedium),
-            ),
-          ],
-        ),
-      );
 
   @override
   Widget build(BuildContext context) {
@@ -244,9 +172,9 @@ class _ProfilePageState extends State<ProfilePage> {
                 ListTile(
                   leading: const Icon(Icons.info_outline),
                   title: const Text('关于与开源许可'),
-                  subtitle: const Text('AGPL-3.0 · 社区维护'),
+                  subtitle: const Text('项目地址 · 贡献者 · AGPL-3.0'),
                   trailing: const Icon(Icons.chevron_right),
-                  onTap: _showAbout,
+                  onTap: _openAbout,
                 ),
                 const Divider(height: 1),
                 const ListTile(

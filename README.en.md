@@ -4,7 +4,7 @@
 [![Status: community-maintained](https://img.shields.io/badge/status-community--maintained-orange.svg)](#license)
 [![Platform: Android](https://img.shields.io/badge/platform-Android-3DDC84.svg)](#)
 
-English | [简体中文](README.md)
+English | [简体中文](README.md) | [Contributing](CONTRIBUTING.md)
 
 > [!IMPORTANT]
 > **Project status: community-maintained, feature development by the original author has stopped**
@@ -30,6 +30,7 @@ It is debug-signed, so you need to allow installation from unknown sources. Supp
 - **API keys**: list, create and delete; the full key is shown only once
 - **Billing history**: payments and granted credits merged into one timeline
 - **Profile**: account info, real-name status, device management entry, sign out
+- **About page**: repository link, live star / fork counts, contributor wall (read from the public GitHub API), maintenance status and license summary
 - **Two ways to sign in**: web sign-in (auto-detected) and phone sign-in (native form + verification sheet)
 - **Local cache**: overview and API key data are encrypted and cached per account, so pages render instantly and refresh silently
 - **Skeleton loading**: placeholders match the real layout exactly, with no jump when data arrives
@@ -48,6 +49,8 @@ It is debug-signed, so you need to allow installation from unknown sources. Supp
 | API key card | Trash icon | Delete the key after confirmation |
 | Top-up page | Preset / custom amount | Only one input mode is shown at a time |
 | Profile | Account card | View username, email, phone and real-name details |
+| Profile | About & license | Opens the about page: repository link, repo stats, contributors, maintenance status, license |
+| Profile | Sign out | Also clears the local credential, the cached data and the embedded web view's cookies / localStorage |
 
 ## Sign in
 
@@ -111,6 +114,12 @@ The cache only powers the first frame. A silent refresh runs right after the pag
 **Will cache leak across accounts?**
 No. The cache is keyed by the tail of the login credential and cleared on sign-out.
 
+**Why do I have to sign in again on the web after signing out?**
+By design. DeepSeek keeps the session in `localStorage.userToken` and cookies. If only the app's own token were deleted, the leftover web token would be picked up the moment the sign-in page opens, and you would be logged straight back in. Signing out therefore calls `WebSession.clear()`, which wipes cookies, WebStorage (localStorage / IndexedDB) and form data through a platform channel, and the sign-in page performs one more cleanup pass before loading.
+
+**The contributor list keeps spinning or shows an error?**
+Unauthenticated GitHub requests are limited to 60 per hour, and a 403 is returned beyond that. Wait a bit and hit refresh. Repo data is cached in memory, so reopening the page does not burn quota.
+
 **Where is my new API key?**
 The full key is shown only once at creation; the platform stores a hash. If you close the dialog, delete and recreate it.
 
@@ -134,7 +143,7 @@ The project is owned by **YOYOFeelings**. So that nobody can strip the interface
 | --- | --- |
 | First line of every source file | `SPDX-License-Identifier: AGPL-3.0-only` plus the copyright notice |
 | `lib/core/provenance.dart` | Central declaration: author, license, repository, banner text |
-| Profile → About & license | Dialog showing author, license, repository link and an AGPL obligations summary |
+| Profile → About page | Always shows the author, license, repository link, live contributor list and an AGPL obligations summary |
 | Profile → Copyright holder | Always shows `YOYOFeelings · 2026` |
 | Startup log | Copyright banner printed to logcat, also in release builds |
 | `libapp.so` inside the APK | Attribution strings are AOT-compiled into the binary and can be recovered with `strings` |
