@@ -25,11 +25,11 @@ It is debug-signed, so you need to allow installation from unknown sources. Supp
 
 ## Features
 
-- **Overview**: balance card, granted / consumed totals, usage trends filtered by time range (today / 7 days / 30 days / this month / last month) and by a single API key, balance breakdown pie chart
+- **Overview**: balance card, granted / consumed totals; usage filtered by a preset range or a custom start/end date, and by a single API key; every model a key used is listed, and chart bars can be tapped for the exact value
 - **Top up**: preset or custom amount (mutually exclusive), WeChat QR code / Alipay checkout
 - **API keys**: list, create and delete; the full key is shown only once
 - **Billing history**: payments and granted credits merged into one timeline
-- **Profile**: account info, real-name status, device management entry, sign out
+- **Profile**: avatar, account info, real-name status, login device management, built-in terms and privacy policy, sign out
 - **About page**: repository link, live star / fork counts, contributor wall (read from the public GitHub API), maintenance status and license summary
 - **Two ways to sign in**: web sign-in (auto-detected) and phone sign-in (native form + verification sheet)
 - **Local cache**: overview and API key data are encrypted and cached per account, so pages render instantly and refresh silently
@@ -40,18 +40,23 @@ It is debug-signed, so you need to allow installation from unknown sources. Supp
 
 | Location | Control | What it does |
 | --- | --- | --- |
-| Overview, top right | Refresh icon | Reload balance, usage and profile |
+| Overview, top right | Refresh icon | Reload balance, usage and profile; this is the only refresh button on the page |
 | Overview, top right | Circular spinner | Background refresh in progress; cached data stays visible |
 | Balance card | White round arrow | Refresh balance only |
 | Overview, bottom right | "Add" | Open the API key page to create a key |
-| Overview, usage section | Time range / Key | Two outlined MD3 selects, single choice; switching reloads the usage section only |
-| Overview, usage section | Picking a key | Totals and curves cover that key only; pick "All keys" to reset |
+| Overview, usage section | Time range | Outlined MD3 select: today / 7 days / 30 days / this month / last month / custom dates |
+| Overview, usage section | Custom dates | Opens a date range picker; both ends are yours to pick and the end day is included |
+| Overview, usage section | Key filter | Lists every API key on the account, defaults to "All keys"; picking one narrows all numbers and curves |
+| Overview charts | Tap a bar / curve | Shows the exact value for that point and hides on release |
+| Overview, usage section | Model tags | Each key lists every model it used, so flash and pro both show up |
 | Billing history | Opening the page | Summary card and list skeleton first, then the real records |
 | Any long list | Scroll up / down | The floating button collapses / expands |
 | API key page | "+" | Create a key; the name field is outlined and its label floats to the top-left on focus |
 | API key card | Trash icon | Delete the key after confirmation |
 | Top-up page | Preset / custom amount | Only one input mode is shown at a time |
-| Profile | Account card | View username, email, phone and real-name details |
+| Profile | Account card | The whole card is tappable; opens account details with username, email, phone and real name |
+| Profile | Terms & privacy | Official texts bundled in the app, read in place with no browser hop |
+| Profile | Login devices & security | See every signed-in device, revoke one or sign out everywhere |
 | Profile | About & license | Opens the about page: repository link, repo stats, contributors, maintenance status, license |
 | Profile | Sign out | Also clears the local credential, the cached data and the embedded web view's cookies / localStorage |
 
@@ -70,6 +75,12 @@ It is debug-signed, so you need to allow installation from unknown sources. Supp
 3. Complete the human verification and enter the SMS code there. The sheet closes automatically once you are signed in.
 
 > Human verification must be completed by a real person. This app does not and will not bypass CAPTCHAs.
+
+## Account security and terms
+
+Profile → Login devices & security lists every session on the account: device name, OS and sign-in time, with the current phone tagged. Any other device has a Revoke action that invalidates its login; Sign out everywhere at the bottom drops all sessions including this phone.
+
+Terms & privacy holds three official documents: terms of use, privacy policy and the open platform agreement. The text was pulled from the official CDN, converted to plain text and bundled with the app, so it opens instantly, works offline and needs no browser. A link to the official page sits at the bottom if you want to check for updates.
 
 ## Build
 

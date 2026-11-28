@@ -5,6 +5,7 @@
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_localizations/flutter_localizations.dart';
 
 import 'core/app_colors.dart';
 import 'core/provenance.dart';
@@ -31,6 +32,14 @@ class DeepSeekApp extends StatelessWidget {
       builder: (context, themeMode, setTheme) => MaterialApp(
         title: 'DeepSeek 助手',
         debugShowCheckedModeBanner: false,
+        // 日期区间选择器等系统组件跟随中文，否则会是英文的 Cancel/OK。
+        locale: const Locale('zh', 'CN'),
+        supportedLocales: const [Locale('zh', 'CN'), Locale('en', 'US')],
+        localizationsDelegates: const [
+          GlobalMaterialLocalizations.delegate,
+          GlobalWidgetsLocalizations.delegate,
+          GlobalCupertinoLocalizations.delegate,
+        ],
         themeMode: themeMode,
         theme: _buildTheme(AppColors.lightScheme()),
         darkTheme: _buildTheme(AppColors.darkScheme()),

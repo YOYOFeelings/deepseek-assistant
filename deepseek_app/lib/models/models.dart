@@ -217,79 +217,186 @@ class KeyUsagePoint {
       );
 }
 
-// 按 API Key 与模型分组的用量明细，对应官方用量页的每一行。
+// 按 API Key 聚合的用量明细。一个 Key 下可能用过多个模型，
+// 所以模型是列表而不是单值，否则只会显示其中一个（比如只有 flash，没有 pro）。
 class KeyUsageGroup {
   final String keyName;
   final String trackingId;
-  final String model;
+  final List<String> models;
   final List<KeyUsagePoint> points;
 
   const KeyUsageGroup({
     required this.keyName,
     required this.trackingId,
-    required this.model,
+    required this.models,
     required this.points,
   });
 
   Map<String, dynamic> toJson() => {
         'keyName': keyName,
         'trackingId': trackingId,
-        'model': model,
+        'models': models,
         'points': points.map((p) => p.toJson()).toList(),
       };
 
-  factory KeyUsageGroup.fromJson(Map<String, dynamic> j) => KeyUsageGroup(
-        keyName: (j['keyName'] as String?) ?? '',
-        trackingId: (j['trackingId'] as String?) ?? '',
-        model: (j['model'] as String?) ?? '',
-        points: (j['points'] as List?)
-                ?.whereType<Map>()
-                .map((p) => KeyUsagePoint.fromJson(Map<String, dynamic>.from(p)))
-                .toList() ??
-            [],
-      );
+  factory KeyUsageGroup.fromJson(Map<String, dynamic> j) {
+    // 旧版缓存只存了单个 model，读出来时补成列表，避免升级后模型信息丢失。
+    final rawModels = j['models'];
+    final models = rawModels is List
+        ? rawModels.map((m) => '$m').where((m) => m.isNotEmpty).toList()
+        : <String>[
+            if ((j['model'] as String?)?.isNotEmpty ?? false) j['model'] as String,
+          ];
+    return KeyUsageGroup(
+      keyName: (j['keyName'] as String?) ?? '',
+      trackingId: (j['trackingId'] as String?) ?? '',
+      models: models,
+      points: (j['points'] as List?)
+              ?.whereType<Map>()
+              .map((p) => KeyUsagePoint.fromJson(Map<String, dynamic>.from(p)))
+              .toList() ??
+          [],
+    );
+  }
 
   int get totalTokens => points.fold(0, (sum, point) => sum + point.tokens);
   int get totalRequests => points.fold(0, (sum, point) => sum + point.requests);
   double get totalCost => points.fold(0.0, (sum, point) => sum + point.cost);
+
+  /// 展示用模型名，多个模型用「 / 」连接。
+  String get modelLabel => models.isEmpty ? '' : models.join(' / ');
 }
 
-/// 用量统计的时间范围，对应官方用量页的快捷选项。
-///
-/// 区间统一为左闭右开 [start, end)，且按本地时区的自然日切分，
-/// 这样「今天」永远是 00:00 到次日 00:00，不会因为时区偏移少算几个小时。
-enum UsagePeriod {
+/// 时间范围的快捷项，对应官方用量页的筛选。
+enum UsagePreset {
   today('今天'),
   last7('近 7 天'),
   last30('近 30 天'),
   thisMonth('本月'),
-  lastMonth('上月');
+  lastMonth('上月'),
+  custom('自定义');
 
-  const UsagePeriod(this.label);
+  const UsagePreset(this.label);
 
   final String label;
+}
 
-  /// 只有「今天」适合按小时铺 24 个槽，其余范围按天聚合。
-  bool get isHourly => this == UsagePeriod.today;
+DateTime _dateOnly(DateTime value) =>
+    DateTime(value.year, value.month, value.day);
+
+String _shortDate(DateTime value) =>
+    '${value.month.toString().padLeft(2, '0')}/${value.day.toString().padLeft(2, '0')}';
+
+/// 用量统计的时间范围。
+///
+/// 区间统一为左闭右开 [start, end)，且按本地时区的自然日切分，
+/// 这样「今天」永远是 00:00 到次日 00:00，不会因为时区偏移少算几个小时。
+/// 自定义范围保留用户选的起止日期，结束日当天也算在内。
+class UsageRange {
+  final UsagePreset preset;
+  final DateTime? customStart;
+  final DateTime? customEnd;
+
+  const UsageRange(this.preset, {this.customStart, this.customEnd});
+
+  const UsageRange.today() : this(UsagePreset.today);
+
+  factory UsageRange.custom(DateTime start, DateTime end) {
+    final a = _dateOnly(start);
+    final b = _dateOnly(end);
+    // 日期填反了就交换，而不是把范围压成一天——用户多半是选错了顺序。
+    final from = a.isAfter(b) ? b : a;
+    final to = a.isAfter(b) ? a : b;
+    return UsageRange(UsagePreset.custom, customStart: from, customEnd: to);
+  }
+
+  bool get isCustom => preset == UsagePreset.custom;
+
+  /// 下拉里显示的文字。自定义时直接显示起止日期，一眼能看出选的是哪一段。
+  String get label {
+    if (isCustom && customStart != null && customEnd != null) {
+      return '${_shortDate(customStart!)} - ${_shortDate(customEnd!)}';
+    }
+    return preset.label;
+  }
+
+  /// 只有单日范围适合按小时铺 24 个槽，其余按天聚合。
+  bool get isHourly {
+    final (start, end) = resolve();
+    return end.difference(start).inHours <= 24;
+  }
 
   (DateTime, DateTime) resolve([DateTime? now]) {
     final current = now ?? DateTime.now();
-    final today = DateTime(current.year, current.month, current.day);
+    final today = _dateOnly(current);
     final tomorrow = today.add(const Duration(days: 1));
-    switch (this) {
-      case UsagePeriod.today:
+    switch (preset) {
+      case UsagePreset.today:
         return (today, tomorrow);
-      case UsagePeriod.last7:
+      case UsagePreset.last7:
         return (today.subtract(const Duration(days: 6)), tomorrow);
-      case UsagePeriod.last30:
+      case UsagePreset.last30:
         return (today.subtract(const Duration(days: 29)), tomorrow);
-      case UsagePeriod.thisMonth:
+      case UsagePreset.thisMonth:
         return (DateTime(current.year, current.month, 1), tomorrow);
-      case UsagePeriod.lastMonth:
+      case UsagePreset.lastMonth:
         return (
           DateTime(current.year, current.month - 1, 1),
           DateTime(current.year, current.month, 1),
         );
+      case UsagePreset.custom:
+        final start = customStart ?? today;
+        final end = customEnd ?? start;
+        return (_dateOnly(start), _dateOnly(end).add(const Duration(days: 1)));
     }
   }
+
+  Map<String, dynamic> toJson() => {
+        'preset': preset.name,
+        if (customStart != null) 'start': customStart!.toIso8601String(),
+        if (customEnd != null) 'end': customEnd!.toIso8601String(),
+      };
+
+  factory UsageRange.fromJson(Map<String, dynamic> j) {
+    final preset = UsagePreset.values.firstWhere(
+      (p) => p.name == j['preset'],
+      orElse: () => UsagePreset.last7,
+    );
+    final start = DateTime.tryParse('${j['start'] ?? ''}');
+    final end = DateTime.tryParse('${j['end'] ?? ''}');
+    if (preset == UsagePreset.custom && start != null && end != null) {
+      return UsageRange.custom(start, end);
+    }
+    return UsageRange(preset);
+  }
+}
+
+// 当前账号的一条登录记录。token_id 用于注销该设备，is_current 标出本机。
+class LoginDevice {
+  final String tokenId;
+  final String name;
+  final String os;
+  final String createdAt;
+  final bool isCurrent;
+  final String label;
+
+  const LoginDevice({
+    required this.tokenId,
+    required this.name,
+    required this.os,
+    required this.createdAt,
+    this.isCurrent = false,
+    this.label = '',
+  });
+}
+
+// 一次用量查询的结果：按 Key 聚合的明细，加上本次覆盖到的模型列表。
+// 模型列表来自接口的 models 字段，用来兜底补齐某个 Key 只回了一半模型的情况。
+class UsageSnapshot {
+  final List<KeyUsageGroup> groups;
+  final List<String> models;
+
+  const UsageSnapshot({this.groups = const [], this.models = const []});
+
+  static const UsageSnapshot empty = UsageSnapshot();
 }

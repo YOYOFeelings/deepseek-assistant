@@ -25,6 +25,8 @@ class Md3Select<T> extends StatefulWidget {
     required this.value,
     required this.items,
     required this.onChanged,
+    this.onSameValue,
+    this.valueLabel,
   });
 
   /// 上沿的小字标签，例如「时间范围」。
@@ -38,6 +40,13 @@ class Md3Select<T> extends StatefulWidget {
 
   final ValueChanged<T> onChanged;
 
+  /// 选中的还是当前值时的回调。自定义日期这类「再点一次要重新选」的场景用得上。
+  final VoidCallback? onSameValue;
+
+  /// 显示在框里的文字。不给时按 value 去 items 里查，
+  /// 自定义时间范围这类「选中项文字会变」的场景可以在外面直接算好传进来。
+  final String? valueLabel;
+
   @override
   State<Md3Select<T>> createState() => _Md3SelectState<T>();
 }
@@ -46,6 +55,8 @@ class _Md3SelectState<T> extends State<Md3Select<T>> {
   final GlobalKey _anchorKey = GlobalKey();
 
   String get _valueLabel {
+    final override = widget.valueLabel;
+    if (override != null && override.isNotEmpty) return override;
     for (final item in widget.items) {
       if (item.value == widget.value) return item.label;
     }
@@ -107,7 +118,10 @@ class _Md3SelectState<T> extends State<Md3Select<T>> {
     );
 
     if (picked == null || !mounted) return;
-    if (picked == widget.value) return;
+    if (picked == widget.value) {
+      widget.onSameValue?.call();
+      return;
+    }
     widget.onChanged(picked);
   }
 

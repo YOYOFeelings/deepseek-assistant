@@ -34,6 +34,13 @@ class ApiConfig {
   static const String loginByMobileSms = '/auth-api/v0/users/login_by_mobile_sms';
   static const String createSmsCode = '/api/v0/users/create_sms_verification_code';
 
+  // ---- 登录设备与会话 ----
+  // 与官方账号设置里的「登录设备」同一组接口：
+  // list 返回全部登录令牌，revoke 注销单个设备，logout_all_sessions 踢掉全部。
+  static const String authTokenList = '/auth_token/list';
+  static const String authTokenRevoke = '/auth_token/revoke';
+  static const String logoutAllSessions = '/auth-api/v0/users/logout_all_sessions';
+
   // ---- 余额与账单 ----
   static const String userSummary = '/api/v0/users/get_user_summary';
   static const String invoices = '/auth-api/v0/users/get_all_invoice';
@@ -70,6 +77,9 @@ class DeepSeekApi {
   String? _token;
 
   bool get isLoggedIn => _token != null;
+
+  /// 头像等图片资源也要带上同一个凭证，官方有时把头像放在需要登录的路径下。
+  String? get token => _token;
 
   /// 启动恢复凭证。
   Future<void> restore() async {
@@ -322,7 +332,10 @@ class DeepSeekApi {
       idCard = detail.$2;
     }
 
-    final avatar = profile is Map ? '${profile['picture'] ?? ''}' : '';
+    // 头像是相对路径时补全域名；字面量 "null" 当作没有。
+    var avatar = profile is Map ? '${profile['picture'] ?? ''}' : '';
+    if (avatar == 'null') avatar = '';
+    if (avatar.startsWith('/')) avatar = '${ApiConfig.baseUrl}$avatar';
     return UserProfile(
       nickname: '$nickname',
       phoneMasked: _maskPhone(phone),
@@ -377,83 +390,123 @@ class DeepSeekApi {
     return (day, date.hour);
   }
 
-  /// 按 API Key 与模型拆分的用量明细，仿官方用量页。
+  /// 按 API Key 聚合的用量明细，仿官方用量页。
   ///
-  /// amount 与 cost 两个接口的 series 通过 apiKey.tracking_id + model 对齐。
-  /// 时间范围按官方用量页的快捷选项传入，接口只认 start/end 秒级时间戳。
-  Future<List<KeyUsageGroup>> fetchUsageByKey({
-    UsagePeriod period = UsagePeriod.last7,
+  /// 官方 amount 与 cost 两个接口都按「Key + 模型」拆 series，这里合并成
+  /// 一个 Key 一块，模型收进列表，避免同一个 Key 用了多个模型时只显示一个。
+  /// 传 trackingId 时走服务端过滤（api_key_tracking_id），拿到的就是这个 Key 的全部数据。
+  Future<UsageSnapshot> fetchUsageByKey({
+    UsageRange range = const UsageRange(UsagePreset.last7),
+    String? trackingId,
   }) async {
     final now = DateTime.now();
-    final (start, end) = period.resolve(now);
-    final query = {
+    final (start, end) = range.resolve(now);
+    final query = <String, String>{
       'start': '${start.millisecondsSinceEpoch ~/ 1000}',
       'end': '${end.millisecondsSinceEpoch ~/ 1000}',
       'tz': '${-now.timeZoneOffset.inSeconds}',
+      if (trackingId != null && trackingId.isNotEmpty)
+        'api_key_tracking_id': trackingId,
     };
 
-    final tokenSeries = await _fetchAmountSeries(query);
-    final costSeries = await _fetchCostSeries(query);
-
-    final groupMap = <String, KeyUsageGroup>{};
-    for (final series in tokenSeries) {
-      final key = '${series.trackingId}|${series.model}';
-      groupMap.putIfAbsent(key, () => series);
+    final amount = await _fetchAmountSeries(query);
+    final cost = await _fetchCostSeries(query);
+    // 两个接口都挂掉才是真的没数据；只挂一个时另一半仍然有用。
+    if (amount.failed && cost.failed) {
+      throw const ApiException(ApiCodes.network, '用量接口暂时不可用，请稍后重试');
     }
-    for (final series in costSeries) {
-      final key = '${series.trackingId}|${series.model}';
-      final existing = groupMap[key];
-      if (existing == null) {
-        groupMap[key] = series;
-        continue;
+
+    final buckets = <String, List<KeyUsagePoint>>{};
+    final names = <String, String>{};
+    final modelsByKey = <String, List<String>>{};
+    final allModels = <String>{...amount.models, ...cost.models};
+
+    void absorb(List<KeyUsageGroup> series) {
+      for (final group in series) {
+        final id = group.trackingId.isNotEmpty
+            ? group.trackingId
+            : (group.keyName.isNotEmpty ? 'name:${group.keyName}' : 'untracked');
+        buckets.putIfAbsent(id, () => []).addAll(group.points);
+        if (group.keyName.isNotEmpty) names.putIfAbsent(id, () => group.keyName);
+        final models = modelsByKey.putIfAbsent(id, () => []);
+        for (final model in group.models) {
+          if (model.isNotEmpty && !models.contains(model)) models.add(model);
+          if (model.isNotEmpty) allModels.add(model);
+        }
       }
-      groupMap[key] = _mergeGroups(existing, series);
     }
 
-    final groups = groupMap.values.toList();
+    absorb(amount.series);
+    absorb(cost.series);
+
+    final groups = <KeyUsageGroup>[];
+    for (final entry in buckets.entries) {
+      groups.add(KeyUsageGroup(
+        keyName: names[entry.key] ?? '',
+        trackingId: entry.key.startsWith('name:') ? '' : entry.key,
+        models: modelsByKey[entry.key] ?? const [],
+        points: _mergePoints(entry.value),
+      ));
+    }
     groups.sort((a, b) => b.totalCost.compareTo(a.totalCost));
-    return groups;
+    return UsageSnapshot(groups: groups, models: allModels.toList());
   }
 
-  KeyUsageGroup _mergeGroups(KeyUsageGroup a, KeyUsageGroup b) {
+  /// 同一时间槽的点累加：amount 与 cost 是两份独立数据，必须按 date+hour 合并。
+  List<KeyUsagePoint> _mergePoints(List<KeyUsagePoint> points) {
     final bySlot = <String, KeyUsagePoint>{};
-    for (final point in a.points) {
-      bySlot['${point.date}|${point.hour}'] = point;
-    }
-    for (final point in b.points) {
+    for (final point in points) {
       final slot = '${point.date}|${point.hour}';
       final current = bySlot[slot];
-      if (current == null) {
-        bySlot[slot] = point;
-      } else {
-        bySlot[slot] = KeyUsagePoint(
-          date: current.date,
-          hour: current.hour,
-          tokens: current.tokens + point.tokens,
-          requests: current.requests + point.requests,
-          cost: current.cost + point.cost,
-        );
-      }
+      bySlot[slot] = current == null
+          ? point
+          : KeyUsagePoint(
+              date: current.date,
+              hour: current.hour,
+              tokens: current.tokens + point.tokens,
+              requests: current.requests + point.requests,
+              cost: current.cost + point.cost,
+            );
     }
-    final points = bySlot.values.toList()
+    return bySlot.values.toList()
       ..sort((x, y) => x.date.compareTo(y.date) == 0
           ? x.hour.compareTo(y.hour)
           : x.date.compareTo(y.date));
-    return KeyUsageGroup(
-      keyName: a.keyName,
-      trackingId: a.trackingId,
-      model: a.model,
-      points: points,
-    );
   }
 
-  Future<List<KeyUsageGroup>> _fetchAmountSeries(
-    Map<String, String> query,
-  ) async {
+  /// 接口的 models 字段结构不稳定，字符串、数组、对象都兼容一下。
+  List<String> _parseModels(dynamic raw) {
+    final out = <String>[];
+    void add(dynamic value) {
+      if (value is String) {
+        if (value.isNotEmpty && !out.contains(value)) out.add(value);
+      } else if (value is List) {
+        for (final item in value) {
+          add(item);
+        }
+      } else if (value is Map) {
+        for (final key in const ['name', 'label', 'model', 'model_name', 'id']) {
+          final candidate = value[key];
+          if (candidate is String && candidate.isNotEmpty) {
+            add(candidate);
+            return;
+          }
+        }
+      }
+    }
+
+    add(raw);
+    return out;
+  }
+
+  Future<({List<KeyUsageGroup> series, List<String> models, bool failed})>
+      _fetchAmountSeries(Map<String, String> query) async {
     try {
       final data = await _send(ApiConfig.usageByKeyAmount, query: query);
       final bizData = _bizMap(data);
-      if (bizData == null) return [];
+      if (bizData == null) {
+        return (series: const <KeyUsageGroup>[], models: const <String>[], failed: true);
+      }
       final result = <KeyUsageGroup>[];
       for (final series in (bizData['series'] ?? [])) {
         if (series is! Map) continue;
@@ -487,24 +540,33 @@ class DeepSeekApi {
           result.add(KeyUsageGroup(
             keyName: keyName,
             trackingId: trackingId,
-            model: '${series['model'] ?? ''}',
+            models: [
+              if ('${series['model'] ?? ''}'.isNotEmpty) '${series['model']}',
+            ],
             points: points,
           ));
         }
       }
-      return result;
+      return (
+        series: result,
+        models: _parseModels(bizData['models']),
+        failed: false,
+      );
     } on ApiException {
-      return [];
+      return (series: const <KeyUsageGroup>[], models: const <String>[], failed: true);
     }
   }
 
-  Future<List<KeyUsageGroup>> _fetchCostSeries(
+  Future<({List<KeyUsageGroup> series, List<String> models, bool failed})>
+      _fetchCostSeries(
     Map<String, String> query,
   ) async {
     try {
       final data = await _send(ApiConfig.usageByKeyCost, query: query);
       final bizData = _bizMap(data);
-      if (bizData == null) return [];
+      if (bizData == null) {
+        return (series: const <KeyUsageGroup>[], models: const <String>[], failed: true);
+      }
       final result = <KeyUsageGroup>[];
       for (final currencyBlock in (bizData['data'] ?? [])) {
         if (currencyBlock is! Map) continue;
@@ -530,16 +592,58 @@ class DeepSeekApi {
             result.add(KeyUsageGroup(
               keyName: keyName,
               trackingId: trackingId,
-              model: '${series['model'] ?? ''}',
+              models: [
+                if ('${series['model'] ?? ''}'.isNotEmpty) '${series['model']}',
+              ],
               points: points,
             ));
           }
         }
       }
-      return result;
+      return (
+        series: result,
+        models: _parseModels(bizData['models']),
+        failed: false,
+      );
     } on ApiException {
-      return [];
+      return (series: const <KeyUsageGroup>[], models: const <String>[], failed: true);
     }
+  }
+
+  /// 登录设备列表。与官方「登录设备」页同一个接口，返回 biz_data.auth_tokens。
+  Future<List<LoginDevice>> fetchLoginDevices() async {
+    final data = await _send(ApiConfig.authTokenList);
+    final map = _bizMap(data) ?? const {};
+    final tokens = map['auth_tokens'] ?? map['tokens'] ?? [];
+    final devices = <LoginDevice>[];
+    for (final item in tokens) {
+      if (item is! Map) continue;
+      final label = item['label'];
+      devices.add(LoginDevice(
+        tokenId: '${item['token_id'] ?? ''}',
+        name: '${item['device_name'] ?? ''}',
+        os: '${item['os'] ?? ''}',
+        createdAt: _formatTimestamp(item['created_at']),
+        isCurrent: item['is_current'] == true,
+        label: label is Map ? '${label['text'] ?? ''}' : '',
+      ));
+    }
+    return devices;
+  }
+
+  /// 注销单个登录设备（撤销该设备的登录令牌）。
+  Future<void> revokeLoginDevice(String tokenId) async {
+    if (tokenId.isEmpty) {
+      throw const ApiException(ApiCodes.clientUnknown, '缺少设备标识，无法注销');
+    }
+    await _send(ApiConfig.authTokenRevoke, method: 'POST', body: {
+      'token_id': tokenId,
+    });
+  }
+
+  /// 登出所有设备：官方设置页的同一个动作，成功后本机凭证也一起失效。
+  Future<void> logoutAllSessions() async {
+    await _send(ApiConfig.logoutAllSessions, method: 'POST', body: const {});
   }
 
   Future<List<ApiKeyInfo>> fetchApiKeys() async {

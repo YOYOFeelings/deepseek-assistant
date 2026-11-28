@@ -6,23 +6,28 @@
 import 'package:flutter/material.dart';
 
 import '../core/app_colors.dart';
+import '../core/service_locator.dart';
 import '../models/models.dart';
+import '../pages/devices_page.dart';
+import '../pages/legal_page.dart';
 
 /// 账号管理弹窗，字段全部来自真实接口，缺失的显示未获取。
 class AccountSheet extends StatelessWidget {
   final UserProfile profile;
-  final VoidCallback onManageDevices;
+
+  /// 登出所有设备后要把外层也切回登录页。
+  final VoidCallback onLoggedOut;
 
   const AccountSheet({
     super.key,
     required this.profile,
-    required this.onManageDevices,
+    required this.onLoggedOut,
   });
 
   static void show(
     BuildContext context, {
     required UserProfile profile,
-    required VoidCallback onManageDevices,
+    required VoidCallback onLoggedOut,
   }) {
     showModalBottomSheet(
       context: context,
@@ -30,7 +35,7 @@ class AccountSheet extends StatelessWidget {
       showDragHandle: true,
       builder: (_) => AccountSheet(
         profile: profile,
-        onManageDevices: onManageDevices,
+        onLoggedOut: onLoggedOut,
       ),
     );
   }
@@ -39,70 +44,166 @@ class AccountSheet extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     return Padding(
-      padding: const EdgeInsets.fromLTRB(20, 8, 20, 24),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+      padding: const EdgeInsets.fromLTRB(20, 0, 20, 24),
+      child: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Text('账号管理', style: theme.textTheme.titleLarge),
+                IconButton(
+                  onPressed: () => Navigator.pop(context),
+                  icon: const Icon(Icons.close),
+                ),
+              ],
+            ),
+            const SizedBox(height: 4),
+            _profileHeader(context),
+            const SizedBox(height: 16),
+            Card(
+              child: Column(
+                children: [
+                  _row('用户名', profile.nickname),
+                  _divider(),
+                  _row('邮箱', profile.emailMasked),
+                  _divider(),
+                  _row(
+                    '手机号码',
+                    profile.areaCode.isNotEmpty && profile.phoneMasked.isNotEmpty
+                        ? '+${profile.areaCode} ${profile.phoneMasked}'
+                        : profile.phoneMasked,
+                  ),
+                  _divider(),
+                  _row(
+                    '实名认证',
+                    profile.verified ? '已认证' : '未认证',
+                    valueColor: profile.verified ? AppColors.granted : null,
+                  ),
+                  if (profile.verified) ...[
+                    _divider(),
+                    _row('实名姓名', profile.realNameMasked),
+                    _divider(),
+                    _row('证件号码', profile.idCardMasked),
+                  ],
+                ],
+              ),
+            ),
+            const SizedBox(height: 12),
+            Card(
+              child: Column(children: [
+                ListTile(
+                  leading: const Icon(Icons.devices_other_outlined),
+                  title: const Text('登录设备管理'),
+                  subtitle: const Text('查看已登录设备，注销单个或全部登出'),
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap: () async {
+                    await Navigator.of(context).push(
+                      MaterialPageRoute<void>(
+                        builder: (_) => DevicesPage(onLoggedOut: onLoggedOut),
+                      ),
+                    );
+                  },
+                ),
+                const Divider(height: 1),
+                ListTile(
+                  leading: const Icon(Icons.policy_outlined),
+                  title: const Text('服务协议与隐私政策'),
+                  subtitle: const Text('官方原文，内置可直接查看'),
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap: () {
+                    Navigator.of(context).push(
+                      MaterialPageRoute<void>(
+                        builder: (_) => const LegalPage(),
+                      ),
+                    );
+                  },
+                ),
+              ]),
+            ),
+            const SizedBox(height: 8),
+            Text(
+              '登出所有设备会让所有登录状态失效，包括这台手机。',
+              textAlign: TextAlign.center,
+              style: theme.textTheme.bodySmall
+                  ?.copyWith(color: theme.colorScheme.onSurfaceVariant),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _profileHeader(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Row(
+      children: [
+        _avatar(context, 28),
+        const SizedBox(width: 12),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text('账号管理', style: theme.textTheme.titleLarge),
-              IconButton(
-                onPressed: () => Navigator.pop(context),
-                icon: const Icon(Icons.close),
+              Text(
+                profile.nickname.isEmpty ? 'DeepSeek 账号' : profile.nickname,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  fontSize: 17,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              const SizedBox(height: 2),
+              Text(
+                [
+                  if (profile.phoneMasked.isNotEmpty) profile.phoneMasked,
+                  profile.verified ? '已实名' : '未实名',
+                ].join(' · '),
+                style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
               ),
             ],
           ),
-          const SizedBox(height: 8),
-          Card(
-            child: Column(
-              children: [
-                _row('用户名', profile.nickname),
-                _divider(),
-                _row('邮箱', profile.emailMasked),
-                _divider(),
-                _row(
-                  '手机号码',
-                  profile.areaCode.isNotEmpty && profile.phoneMasked.isNotEmpty
-                      ? '+${profile.areaCode} ${profile.phoneMasked}'
-                      : profile.phoneMasked,
-                ),
-                _divider(),
-                _row(
-                  '实名认证',
-                  profile.verified ? '已认证' : '未认证',
-                  valueColor: profile.verified ? AppColors.granted : null,
-                ),
-                if (profile.verified) ...[
-                  _divider(),
-                  _row('实名姓名', profile.realNameMasked),
-                  _divider(),
-                  _row('证件号码', profile.idCardMasked),
-                ],
-              ],
-            ),
-          ),
-          const SizedBox(height: 12),
-          Card(
-            child: ListTile(
-              leading: const Icon(Icons.devices_other_outlined),
-              title: const Text('登录设备管理'),
-              subtitle: const Text('在官方网页查看与管理已登录设备'),
-              trailing: const Icon(Icons.open_in_new, size: 18),
-              onTap: onManageDevices,
-            ),
-          ),
-          const SizedBox(height: 8),
-          Text(
-            '微信绑定状态接口未提供，请在官方网页账号设置中查看',
-            textAlign: TextAlign.center,
-            style: theme.textTheme.bodySmall
-                ?.copyWith(color: theme.colorScheme.onSurfaceVariant),
-          ),
-        ],
+        ),
+      ],
+    );
+  }
+
+  /// 头像加载失败就退回首字母，不让这里空一块。
+  Widget _avatar(BuildContext context, double radius) {
+    final scheme = Theme.of(context).colorScheme;
+    final fallback = CircleAvatar(
+      radius: radius,
+      backgroundColor: AppColors.toppedUp,
+      foregroundColor: AppColors.onDark,
+      child: Text(
+        profile.nickname.isEmpty ? 'D' : profile.nickname.substring(0, 1),
+        style: TextStyle(fontSize: radius * 0.8),
       ),
     );
+    if (profile.avatarUrl.isEmpty) return fallback;
+    return CircleAvatar(
+      radius: radius,
+      backgroundColor: scheme.surfaceContainerHighest,
+      child: ClipOval(
+        child: Image.network(
+          profile.avatarUrl,
+          width: radius * 2,
+          height: radius * 2,
+          fit: BoxFit.cover,
+          headers: _avatarHeaders(),
+          errorBuilder: (_, __, ___) => fallback,
+        ),
+      ),
+    );
+  }
+
+  Map<String, String>? _avatarHeaders() {
+    final token = deepSeekApi.token;
+    return token == null || token.isEmpty
+        ? null
+        : {'Authorization': 'Bearer $token'};
   }
 
   Widget _row(String label, String value, {Color? valueColor}) {

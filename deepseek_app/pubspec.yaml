@@ -6,13 +6,15 @@
 name: deepseek_app
 description: "DeepSeek 安卓客户端，Material Design 3 风格"
 publish_to: "none"
-version: 1.1.4+6
+version: 1.2.0+7
 
 environment:
   sdk: ">=3.0.0 <4.0.0"
 
 dependencies:
   flutter:
+    sdk: flutter
+  flutter_localizations:
     sdk: flutter
   cupertino_icons: ^1.0.8
   http: ^1.2.2
@@ -31,5 +33,4 @@ flutter:
   uses-material-design: true
   # 许可证与声明随包发布，即使界面被改写，产物里仍可反查到协议与作者。
   assets:
-    - assets/legal/LICENSE
-    - assets/legal/NOTICE
+    - assets/legal/

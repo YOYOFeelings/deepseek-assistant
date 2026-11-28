@@ -4,17 +4,17 @@
 // 移除本声明或以闭源方式二次发布，均违反许可证条款。
 
 import 'package:flutter/material.dart';
-import 'package:url_launcher/url_launcher.dart';
 
-import '../api/deepseek_api.dart';
 import '../core/api_exception.dart';
 import '../core/app_colors.dart';
 import '../core/service_locator.dart';
-import '../widgets/account_sheet.dart';
 import '../models/models.dart';
+import '../widgets/account_sheet.dart';
+import '../widgets/skeleton.dart';
 import 'about_page.dart';
+import 'legal_page.dart';
 
-/// 我的页：账号信息、账号管理、数据连接说明、退出登录。
+/// 我的页：账号信息、账号管理、协议入口、退出登录。
 class ProfilePage extends StatefulWidget {
   final VoidCallback onLogout;
 
@@ -27,6 +27,7 @@ class ProfilePage extends StatefulWidget {
 class _ProfilePageState extends State<ProfilePage> {
   UserProfile? _profile;
   bool _isLoading = true;
+  String? _errorMessage;
 
   @override
   void initState() {
@@ -35,12 +36,17 @@ class _ProfilePageState extends State<ProfilePage> {
   }
 
   Future<void> _loadProfile() async {
-    setState(() => _isLoading = true);
+    setState(() {
+      _isLoading = true;
+      _errorMessage = null;
+    });
     try {
       final profile = await deepSeekApi.fetchCurrentUser();
       if (mounted) setState(() => _profile = profile);
-    } on ApiException {
-      // 账号信息不是核心流程，失败时保留空状态。
+    } on ApiException catch (e) {
+      if (mounted) setState(() => _errorMessage = e.message);
+    } catch (e) {
+      if (mounted) setState(() => _errorMessage = '账号信息加载失败：$e');
     } finally {
       if (mounted) setState(() => _isLoading = false);
     }
@@ -50,25 +56,27 @@ class _ProfilePageState extends State<ProfilePage> {
     final profile = _profile;
     if (profile == null) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('账号信息尚未加载，请稍后再试')),
+        const SnackBar(content: Text('账号信息还没加载出来，下拉刷新一下再点')),
       );
       return;
     }
     AccountSheet.show(
       context,
       profile: profile,
-      onManageDevices: () async {
-        Navigator.pop(context);
-        await _openOfficialSite();
-      },
+      onLoggedOut: widget.onLogout,
     );
   }
 
-  Future<void> _openOfficialSite() async {
-    final uri = Uri.parse('${ApiConfig.baseUrl}/');
-    if (await canLaunchUrl(uri)) {
-      await launchUrl(uri, mode: LaunchMode.externalApplication);
-    }
+  void _openAbout() {
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(builder: (_) => const AboutPage()),
+    );
+  }
+
+  void _openLegal() {
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(builder: (_) => const LegalPage()),
+    );
   }
 
   void _confirmLogout() {
@@ -96,25 +104,23 @@ class _ProfilePageState extends State<ProfilePage> {
     );
   }
 
-  /// 关于页同时承担署名作用：作者、协议、仓库地址、贡献者都在那里固定展示。
-  void _openAbout() {
-    Navigator.of(context).push(
-      MaterialPageRoute<void>(builder: (_) => const AboutPage()),
-    );
-  }
-
   @override
   Widget build(BuildContext context) {
-    final profile = _profile;
     return Scaffold(
       appBar: AppBar(
         title: const Text('我的'),
         actions: [
-          IconButton(
-            onPressed: _loadProfile,
-            icon: const Icon(Icons.refresh),
-            tooltip: '刷新',
-          ),
+          if (_isLoading)
+            const Padding(
+              padding: EdgeInsets.symmetric(horizontal: 16),
+              child: M3Progress(size: 20, strokeWidth: 2.5),
+            )
+          else
+            IconButton(
+              onPressed: _loadProfile,
+              icon: const Icon(Icons.refresh),
+              tooltip: '刷新',
+            ),
         ],
       ),
       body: RefreshIndicator(
@@ -122,42 +128,53 @@ class _ProfilePageState extends State<ProfilePage> {
         child: ListView(
           padding: const EdgeInsets.all(AppStyles.pagePadding),
           children: [
-            Card(
-              child: ListTile(
-                leading: CircleAvatar(
-                  backgroundColor: AppColors.toppedUp,
-                  foregroundColor: AppColors.onDark,
-                  child: profile == null
-                      ? const Icon(Icons.person)
-                      : Text(profile.nickname.isEmpty
-                          ? 'U'
-                          : profile.nickname.substring(0, 1)),
+            _accountCard(),
+            if (_errorMessage != null) ...[
+              const SizedBox(height: 8),
+              Text(
+                _errorMessage!,
+                style: TextStyle(
+                  fontSize: 12,
+                  color: Theme.of(context).colorScheme.error,
                 ),
-                title: Text(profile?.nickname ?? (_isLoading ? '加载中...' : '未获取')),
-                subtitle: Text(
-                  profile == null
-                      ? '点击查看账号管理'
-                      : '${profile.phoneMasked} · '
-                          '${profile.verified ? '已实名' : '未实名'}',
-                ),
-                trailing: const Icon(Icons.chevron_right),
-                onTap: _openAccountManager,
               ),
+            ],
+            const SizedBox(height: AppStyles.itemGap),
+            const Card(
+              child: Column(children: [
+                ListTile(
+                  leading: Icon(Icons.cloud_done_outlined),
+                  title: Text('数据连接'),
+                  subtitle: Text('直连 DeepSeek 官方服务器 · 无需后端'),
+                ),
+                Divider(height: 1),
+                ListTile(
+                  leading: Icon(Icons.lock_outline),
+                  title: Text('登录凭证'),
+                  subtitle: Text('加密保存在本机，不上传任何第三方'),
+                ),
+              ]),
             ),
             const SizedBox(height: AppStyles.itemGap),
-            const Card(child: Column(children: [
-              ListTile(
-                leading: Icon(Icons.cloud_done_outlined),
-                title: Text('数据连接'),
-                subtitle: Text('直连 DeepSeek 官方服务器 · 无需后端'),
-              ),
-              Divider(height: 1),
-              ListTile(
-                leading: Icon(Icons.lock_outline),
-                title: Text('登录凭证'),
-                subtitle: Text('加密保存在本机，不上传任何第三方'),
-              ),
-            ])),
+            Card(
+              child: Column(children: [
+                ListTile(
+                  leading: const Icon(Icons.policy_outlined),
+                  title: const Text('服务协议与隐私政策'),
+                  subtitle: const Text('官方原文内置，点击直接看'),
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap: _openLegal,
+                ),
+                const Divider(height: 1),
+                ListTile(
+                  leading: const Icon(Icons.devices_other_outlined),
+                  title: const Text('登录设备与账号安全'),
+                  subtitle: const Text('查看登录设备、注销设备、全部登出'),
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap: _openAccountManager,
+                ),
+              ]),
+            ),
             const SizedBox(height: AppStyles.itemGap),
             Card(
               child: ListTile(
@@ -185,6 +202,124 @@ class _ProfilePageState extends State<ProfilePage> {
               ]),
             ),
           ],
+        ),
+      ),
+    );
+  }
+
+  /// 整张卡都能点，包括头像和空白处。之前只有文字行响应，点头像没反应。
+  Widget _accountCard() {
+    final profile = _profile;
+    final scheme = Theme.of(context).colorScheme;
+    return Card(
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: _openAccountManager,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 18, 8, 18),
+          child: Row(
+            children: [
+              _avatar(profile),
+              const SizedBox(width: 14),
+              Expanded(
+                child: _isLoading && profile == null
+                    ? Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: const [
+                          ShimmerBlock(width: 120, height: 18),
+                          SizedBox(height: 8),
+                          ShimmerBlock(width: 168, height: 14),
+                        ],
+                      )
+                    : Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            profile == null || profile.nickname.isEmpty
+                                ? 'DeepSeek 账号'
+                                : profile.nickname,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              fontSize: 18,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                          const SizedBox(height: 4),
+                          Text(
+                            profile == null
+                                ? '点击查看账号信息'
+                                : [
+                                    if (profile.phoneMasked.isNotEmpty)
+                                      profile.phoneMasked,
+                                    if (profile.emailMasked.isNotEmpty)
+                                      profile.emailMasked,
+                                    profile.verified ? '已实名' : '未实名',
+                                  ].join(' · '),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 12.5,
+                              color: scheme.onSurfaceVariant,
+                            ),
+                          ),
+                          const SizedBox(height: 6),
+                          Text(
+                            '账号信息 · 登录设备',
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: scheme.primary,
+                            ),
+                          ),
+                        ],
+                      ),
+              ),
+              const Icon(Icons.chevron_right),
+              const SizedBox(width: 8),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Map<String, String>? _avatarHeaders() {
+    final token = deepSeekApi.token;
+    return token == null || token.isEmpty
+        ? null
+        : {'Authorization': 'Bearer $token'};
+  }
+
+  /// 有头像就加载，失败或没有就退回首字母。
+  Widget _avatar(UserProfile? profile) {
+    final scheme = Theme.of(context).colorScheme;
+    final name = profile?.nickname ?? '';
+    final fallback = CircleAvatar(
+      radius: 28,
+      backgroundColor: AppColors.toppedUp,
+      foregroundColor: AppColors.onDark,
+      child: Text(
+        name.isEmpty ? 'D' : name.substring(0, 1),
+        style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w600),
+      ),
+    );
+    final url = profile?.avatarUrl ?? '';
+    if (url.isEmpty) return fallback;
+    return CircleAvatar(
+      radius: 28,
+      backgroundColor: scheme.surfaceContainerHighest,
+      child: ClipOval(
+        child: Image.network(
+          url,
+          width: 56,
+          height: 56,
+          fit: BoxFit.cover,
+          headers: _avatarHeaders(),
+          errorBuilder: (_, __, ___) => SizedBox(
+            width: 56,
+            height: 56,
+            child: fallback,
+          ),
         ),
       ),
     );

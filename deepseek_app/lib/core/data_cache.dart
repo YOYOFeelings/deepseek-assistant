@@ -16,9 +16,12 @@ class OverviewSnapshot {
   final UserProfile profile;
   final List<KeyUsageGroup> usageGroups;
 
+  /// 本次用量覆盖到的模型，用于在概览页标注。
+  final List<String> models;
+
   /// 这份用量对应的统计范围。切换范围后旧快照仍保留，
   /// 但只有范围一致时才会直接用，避免把 7 天的数字显示成「今天」。
-  final UsagePeriod period;
+  final UsageRange period;
   final DateTime savedAt;
 
   const OverviewSnapshot({
@@ -26,6 +29,7 @@ class OverviewSnapshot {
     required this.profile,
     required this.usageGroups,
     required this.period,
+    this.models = const [],
     required this.savedAt,
   });
 
@@ -33,7 +37,8 @@ class OverviewSnapshot {
         'balance': balance.toJson(),
         'profile': profile.toJson(),
         'usageGroups': usageGroups.map((g) => g.toJson()).toList(),
-        'period': period.name,
+        'models': models,
+        'period': period.toJson(),
         'savedAt': savedAt.toIso8601String(),
       };
 
@@ -47,10 +52,14 @@ class OverviewSnapshot {
                 .map((g) => KeyUsageGroup.fromJson(Map<String, dynamic>.from(g)))
                 .toList() ??
             [],
-        period: UsagePeriod.values.firstWhere(
-          (p) => p.name == j['period'],
-          orElse: () => UsagePeriod.last7,
-        ),
+        period: j['period'] is Map
+            ? UsageRange.fromJson(Map<String, dynamic>.from(j['period']))
+            : const UsageRange(UsagePreset.last7),
+        models: (j['models'] as List?)
+                ?.map((m) => '$m')
+                .where((m) => m.isNotEmpty)
+                .toList() ??
+            [],
         savedAt: DateTime.tryParse((j['savedAt'] as String?) ?? '') ??
             DateTime.fromMillisecondsSinceEpoch(0),
       );
@@ -137,13 +146,15 @@ class DataCache {
     Balance balance,
     UserProfile profile,
     List<KeyUsageGroup> usageGroups,
-    UsagePeriod period,
-  ) async {
+    UsageRange period, {
+    List<String> models = const [],
+  }) async {
     final snapshot = OverviewSnapshot(
       balance: balance,
       profile: profile,
       usageGroups: List<KeyUsageGroup>.from(usageGroups),
       period: period,
+      models: List<String>.from(models),
       savedAt: DateTime.now(),
     );
     _overview = snapshot;

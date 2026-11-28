@@ -14,7 +14,7 @@ import '../widgets/md3_select.dart';
 import '../widgets/skeleton.dart';
 import 'api_keys_page.dart';
 
-/// 概览页：余额、仿官方用量趋势、余额构成。
+/// 概览页：余额、仿官方用量趋势。
 ///
 /// 骨架屏与真实内容共用同一套 build 结构，只替换内容不替换布局，
 /// 数据到达时卡片尺寸和间距完全一致，不会整页跳位。
@@ -30,8 +30,10 @@ class _OverviewPageState extends State<OverviewPage> {
   static const String _allKeys = '__all__';
 
   Balance? _balance;
-  List<KeyUsageGroup> _usageGroups = [];
-  UsagePeriod _period = UsagePeriod.last7;
+  UserProfile? _profile;
+  UsageSnapshot _usage = UsageSnapshot.empty;
+  List<ApiKeyInfo> _apiKeys = [];
+  UsageRange _range = const UsageRange(UsagePreset.last7);
   String _selectedKey = _allKeys;
   bool _showFab = true;
   bool _isLoading = true;
@@ -47,16 +49,20 @@ class _OverviewPageState extends State<OverviewPage> {
     // 取用户上次看的范围，范围一致时缓存才有意义。
     final cached = dataCache.overview;
     if (cached != null) {
-      _period = cached.period;
+      _range = cached.period;
       _balance = cached.balance;
-      _usageGroups = cached.usageGroups;
+      _profile = cached.profile;
+      _usage = UsageSnapshot(groups: cached.usageGroups, models: cached.models);
       _isLoading = false;
     }
+    _apiKeys = dataCache.apiKeys ?? const [];
     _loadData(silent: cached != null);
   }
 
   /// 返回是否成功：切换时间范围失败时要靠它回滚标签，避免范围和数字对不上。
   Future<bool> _loadData({bool silent = false}) async {
+    // Key 列表顺带刷新，新建的 Key 回到概览就能在下拉里看到。
+    _loadApiKeys();
     if (silent) {
       setState(() => _isRefreshing = true);
     } else {
@@ -66,33 +72,41 @@ class _OverviewPageState extends State<OverviewPage> {
       });
     }
     try {
-      final period = _period;
       final results = await Future.wait([
         deepSeekApi.fetchBalance(),
         deepSeekApi.fetchCurrentUser(),
-        deepSeekApi.fetchUsageByKey(period: period),
+        deepSeekApi.fetchUsageByKey(
+          range: _range,
+          trackingId: _trackingIdFor(_selectedKey),
+        ),
       ]);
       if (!mounted) return false;
       final balance = results[0] as Balance;
       final profile = results[1] as UserProfile;
-      final usage = results[2] as List<KeyUsageGroup>;
+      final usage = results[2] as UsageSnapshot;
       setState(() {
         _balance = balance;
-        _usageGroups = usage;
+        _profile = profile;
+        _usage = usage;
         // 换范围后原来选中的 Key 可能已经不在列表里，回到「全部」。
-        if (_selectedKey != _allKeys &&
-            !usage.any((g) => _keyId(g) == _selectedKey)) {
+        if (_selectedKey != _allKeys && !_keyExists(_selectedKey)) {
           _selectedKey = _allKeys;
         }
         _errorMessage = null;
         _cacheNotice = null;
       });
-      await dataCache.saveOverview(balance, profile, usage, period);
+      await dataCache.saveOverview(
+        balance,
+        profile,
+        usage.groups,
+        _range,
+        models: usage.models,
+      );
       return true;
     } on ApiException catch (e) {
       if (!mounted) return false;
       if (silent && _balance != null) {
-        setState(() => _cacheNotice = '刷新失败，当前显示缓存数据');
+        setState(() => _cacheNotice = '刷新失败，当前显示缓存数据：${e.message}');
       } else {
         setState(() => _errorMessage = e.message);
       }
@@ -116,18 +130,114 @@ class _OverviewPageState extends State<OverviewPage> {
     }
   }
 
-  /// 切换时间范围：只让用量区进骨架，余额卡保持不动，避免整页塌缩。
-  Future<void> _changePeriod(UsagePeriod period) async {
-    if (period == _period) return;
-    final previous = _period;
+  /// Key 列表单独拉，失败了也不影响余额和用量的展示。
+  Future<void> _loadApiKeys() async {
+    try {
+      final keys = await deepSeekApi.fetchApiKeys();
+      if (!mounted) return;
+      setState(() => _apiKeys = keys);
+      await dataCache.saveApiKeys(keys);
+    } on ApiException {
+      // 下拉退回用量里出现过的 Key，不影响主流程。
+    }
+  }
+
+  /// 只重载用量区：切时间或切 Key 时余额卡不动，页面不会整块塌下去。
+  Future<bool> _loadUsage() async {
+    if (_balance == null) return _loadData();
     setState(() {
-      _period = period;
       _usageLoading = true;
       _cacheNotice = null;
     });
-    final ok = await _loadData(silent: true);
+    try {
+      final snapshot = await deepSeekApi.fetchUsageByKey(
+        range: _range,
+        trackingId: _trackingIdFor(_selectedKey),
+      );
+      if (!mounted) return false;
+      setState(() {
+        _usage = snapshot;
+        _usageLoading = false;
+      });
+      final balance = _balance;
+      final profile = _profile;
+      if (balance != null && profile != null) {
+        await dataCache.saveOverview(
+          balance,
+          profile,
+          snapshot.groups,
+          _range,
+          models: snapshot.models,
+        );
+      }
+      return true;
+    } on ApiException catch (e) {
+      if (!mounted) return false;
+      setState(() {
+        _usageLoading = false;
+        _cacheNotice = e.message;
+      });
+      return false;
+    } catch (e) {
+      if (!mounted) return false;
+      setState(() {
+        _usageLoading = false;
+        _cacheNotice = '用量加载失败：$e';
+      });
+      return false;
+    }
+  }
+
+  Future<void> _applyRange(UsageRange range) async {
+    if (_sameRange(range, _range)) return;
+    final previous = _range;
+    setState(() => _range = range);
+    final ok = await _loadUsage();
     if (!mounted || ok) return;
-    setState(() => _period = previous);
+    setState(() => _range = previous);
+  }
+
+  bool _sameRange(UsageRange a, UsageRange b) {
+    if (a.preset != b.preset) return false;
+    if (!a.isCustom) return true;
+    return a.customStart == b.customStart && a.customEnd == b.customEnd;
+  }
+
+  /// 自定义范围：直接调系统的日期区间选择器，起止日期都由用户自己定。
+  Future<void> _pickCustomRange() async {
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    final initial = _range.isCustom
+        ? DateTimeRange(
+            start: _range.customStart ?? today.subtract(const Duration(days: 6)),
+            end: _range.customEnd ?? today,
+          )
+        : DateTimeRange(start: today.subtract(const Duration(days: 6)), end: today);
+
+    final picked = await showDateRangePicker(
+      context: context,
+      firstDate: DateTime(today.year - 2, 1, 1),
+      lastDate: today,
+      initialDateRange: initial,
+      helpText: '选择统计时间范围',
+      saveText: '确定',
+      cancelText: '取消',
+      fieldStartLabelText: '开始日期',
+      fieldEndLabelText: '结束日期',
+      errorFormatText: '日期格式不正确',
+      errorInvalidText: '超出可选范围',
+    );
+    if (picked == null || !mounted) return;
+    await _applyRange(UsageRange.custom(picked.start, picked.end));
+  }
+
+  Future<void> _changeKey(String key) async {
+    if (key == _selectedKey) return;
+    final previous = _selectedKey;
+    setState(() => _selectedKey = key);
+    final ok = await _loadUsage();
+    if (!mounted || ok) return;
+    setState(() => _selectedKey = previous);
   }
 
   bool _onScroll(ScrollNotification notification) {
@@ -148,29 +258,55 @@ class _OverviewPageState extends State<OverviewPage> {
     );
   }
 
-  /// 同一个 Key 可能按模型拆成多条 series，用 tracking_id 归并，没有就退回名字。
-  String _keyId(KeyUsageGroup group) =>
-      group.trackingId.isNotEmpty ? group.trackingId : group.keyName;
+  /// 下拉里的 Key 值：优先用 tracking_id，没有就退回名字，和用量 series 的归并口径一致。
+  String _keyValue(ApiKeyInfo key) =>
+      key.trackingId.isNotEmpty ? key.trackingId : 'name:${key.name}';
 
-  String _keyLabel(KeyUsageGroup group) {
-    if (group.keyName.isNotEmpty) return group.keyName;
-    if (group.model.isNotEmpty) return group.model;
-    return '未命名 Key';
+  String _keyId(KeyUsageGroup group) {
+    if (group.trackingId.isNotEmpty) return group.trackingId;
+    if (group.keyName.isNotEmpty) return 'name:${group.keyName}';
+    return 'untracked';
+  }
+
+  String? _trackingIdFor(String key) {
+    if (key == _allKeys || key.startsWith('name:') || key == 'untracked') {
+      return null;
+    }
+    return key;
+  }
+
+  bool _keyExists(String key) {
+    if (key == 'untracked') return _usage.groups.any((g) => _keyId(g) == key);
+    if (_apiKeys.any((k) => _keyValue(k) == key)) return true;
+    return _usage.groups.any((g) => _keyId(g) == key);
   }
 
   List<KeyUsageGroup> get _visibleGroups => _selectedKey == _allKeys
-      ? _usageGroups
-      : _usageGroups.where((g) => _keyId(g) == _selectedKey).toList();
+      ? _usage.groups
+      : _usage.groups.where((g) => _keyId(g) == _selectedKey).toList();
 
   List<Md3SelectItem<String>> _keyItems() {
     final items = <Md3SelectItem<String>>[
       const Md3SelectItem(value: _allKeys, label: '全部 Key'),
     ];
-    final seen = <String>{};
-    for (final group in _usageGroups) {
-      final id = _keyId(group);
-      if (id.isEmpty || !seen.add(id)) continue;
-      items.add(Md3SelectItem(value: id, label: _keyLabel(group)));
+    final seen = <String>{_allKeys};
+    for (final key in _apiKeys) {
+      final value = _keyValue(key);
+      if (!seen.add(value)) continue;
+      items.add(Md3SelectItem(
+        value: value,
+        label: key.name.isEmpty ? '未命名 Key' : key.name,
+      ));
+    }
+    // 接口返回了、但 Key 列表里没有的（已删除或旧 Key），补在下拉末尾，
+    // 否则这些 Key 的用量在页面上看得到、却选不中。
+    for (final group in _usage.groups) {
+      final value = _keyId(group);
+      if (!seen.add(value)) continue;
+      items.add(Md3SelectItem(
+        value: value,
+        label: group.keyName.isEmpty ? '未命名 Key' : group.keyName,
+      ));
     }
     return items;
   }
@@ -254,25 +390,12 @@ class _OverviewPageState extends State<OverviewPage> {
               ),
               const SizedBox(height: AppStyles.sectionGap),
               _buildUsageSection(context, skeleton),
-              const SizedBox(height: AppStyles.sectionGap),
-              _sectionTitle('余额构成', skeleton),
-              const SizedBox(height: AppStyles.itemGap),
-              SizedBox(
-                height: 200,
-                child: skeleton
-                    ? const ShimmerBlock(height: 200, radius: 16)
-                    : _buildPieChart(balance),
-              ),
             ],
           ),
         ),
       ),
     );
   }
-
-  Widget _sectionTitle(String text, bool skeleton) => skeleton
-      ? const ShimmerBlock(width: 88, height: 24)
-      : Text(text, style: Theme.of(context).textTheme.titleMedium);
 
   Widget _buildErrorView(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
@@ -309,11 +432,7 @@ class _OverviewPageState extends State<OverviewPage> {
           child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: const [
             ShimmerBlock(width: 72, height: 20, color: Colors.white24),
             SizedBox(height: 8),
-            Row(children: [
-              ShimmerBlock(width: 176, height: 48, radius: 10, color: Colors.white24),
-              Spacer(),
-              ShimmerBlock(width: 40, height: 40, radius: 20, color: Colors.white24),
-            ]),
+            ShimmerBlock(width: 176, height: 48, radius: 10, color: Colors.white24),
             SizedBox(height: 6),
             Row(children: [
               ShimmerBlock(width: 14, height: 17, radius: 7, color: Colors.white24),
@@ -332,22 +451,18 @@ class _OverviewPageState extends State<OverviewPage> {
           const Text('可用余额', style: TextStyle(color: Colors.white70, fontSize: 14)),
           const SizedBox(height: 8),
           Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            crossAxisAlignment: CrossAxisAlignment.end,
             children: [
               Text('¥${balance.total.toStringAsFixed(2)}',
                   style: const TextStyle(
                       color: AppColors.onDark,
                       fontSize: 40,
                       fontWeight: FontWeight.bold)),
-              Material(
-                color: Colors.white,
-                shape: const CircleBorder(),
-                child: IconButton(
-                  onPressed: () => _loadData(silent: true),
-                  icon: const Icon(Icons.refresh, size: 18,
-                      color: AppColors.balanceCard),
-                  tooltip: '刷新余额',
-                ),
+              const Spacer(),
+              const Padding(
+                padding: EdgeInsets.only(bottom: 8),
+                child: Text('CNY',
+                    style: TextStyle(color: Colors.white54, fontSize: 12)),
               ),
             ],
           ),
@@ -420,18 +535,32 @@ class _OverviewPageState extends State<OverviewPage> {
           ],
         ),
         const SizedBox(height: AppStyles.itemGap),
-        // 两个筛选器：时间范围 + 单个 Key。默认都是「全部 / 近 7 天」。
+        // 两个筛选器：时间范围（含自定义）+ 单个 Key。默认全部 / 近 7 天。
         Row(
           children: [
             Expanded(
-              child: Md3Select<UsagePeriod>(
+              child: Md3Select<UsagePreset>(
                 label: '时间范围',
-                value: _period,
+                value: _range.preset,
+                valueLabel: _range.label,
                 items: [
-                  for (final p in UsagePeriod.values)
-                    Md3SelectItem(value: p, label: p.label),
+                  for (final preset in UsagePreset.values)
+                    Md3SelectItem(
+                      value: preset,
+                      label: preset == UsagePreset.custom
+                          ? '自定义日期…'
+                          : preset.label,
+                    ),
                 ],
-                onChanged: _changePeriod,
+                onChanged: (preset) {
+                  if (preset == UsagePreset.custom) {
+                    _pickCustomRange();
+                  } else {
+                    _applyRange(UsageRange(preset));
+                  }
+                },
+                // 已经选了自定义时再点一次，重新打开日期区间选择。
+                onSameValue: _range.isCustom ? _pickCustomRange : null,
               ),
             ),
             const SizedBox(width: AppStyles.itemGap),
@@ -440,12 +569,13 @@ class _OverviewPageState extends State<OverviewPage> {
                 label: '查看 Key',
                 value: _selectedKey,
                 items: _keyItems(),
-                onChanged: (value) => setState(() => _selectedKey = value),
+                onChanged: _changeKey,
               ),
             ),
           ],
         ),
         const SizedBox(height: AppStyles.itemGap),
+        if (!loading && groups.isNotEmpty) _buildModelLine(context, groups),
         Row(children: [
           Expanded(child: loading
               ? _skeletonMetricCard()
@@ -470,24 +600,64 @@ class _OverviewPageState extends State<OverviewPage> {
               padding: const EdgeInsets.all(AppStyles.cardPadding),
               child: Text(
                 _selectedKey == _allKeys
-                    ? '${_period.label}没有用量数据'
-                    : '这个 Key 在${_period.label}没有用量',
+                    ? '${_range.label}没有用量数据'
+                    : '这个 Key 在${_range.label}没有用量',
                 style: TextStyle(color: theme.colorScheme.onSurfaceVariant),
               ),
             ),
           )
         else ...[
-          _buildBarChartCard('消费金额 (CNY)', '¥${totalCost.toStringAsFixed(2)}',
-              _series(groups, (p) => p.cost), Icons.attach_money),
+          _buildBarChartCard(
+              '消费金额 (CNY)',
+              '¥${totalCost.toStringAsFixed(2)}',
+              _series(groups, (p) => p.cost),
+              Icons.attach_money,
+              (v) => '¥${v.toStringAsFixed(2)}'),
           const SizedBox(height: AppStyles.itemGap),
           ...groups.map((group) => Padding(
                 padding: const EdgeInsets.only(bottom: AppStyles.itemGap),
                 child: _buildKeyBlock(group),
               )),
-          _buildBarChartCard('Tokens', _formatCompact(totalTokens),
-              _series(groups, (p) => p.tokens.toDouble()), Icons.data_usage),
+          _buildBarChartCard(
+              'Tokens',
+              _formatCompact(totalTokens),
+              _series(groups, (p) => p.tokens.toDouble()),
+              Icons.data_usage,
+              (v) => _formatCompact(v.round())),
         ],
       ],
+    );
+  }
+
+  /// 本次查询覆盖到的模型。接口有时只给「Key + 单个模型」的 series，
+  /// 这里把全局 models 也并进来，flash 和 pro 都会出现，不会只剩一个。
+  Widget _buildModelLine(BuildContext context, List<KeyUsageGroup> groups) {
+    final models = <String>[];
+    for (final model in _usage.models) {
+      if (model.isNotEmpty && !models.contains(model)) models.add(model);
+    }
+    for (final group in groups) {
+      for (final model in group.models) {
+        if (model.isNotEmpty && !models.contains(model)) models.add(model);
+      }
+    }
+    if (models.isEmpty) return const SizedBox.shrink();
+    final scheme = Theme.of(context).colorScheme;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 10),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Icon(Icons.memory, size: 14, color: scheme.onSurfaceVariant),
+          const SizedBox(width: 6),
+          Expanded(
+            child: Text(
+              '模型 ${models.join(' · ')}',
+              style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
+            ),
+          ),
+        ],
+      ),
     );
   }
 
@@ -510,6 +680,8 @@ class _OverviewPageState extends State<OverviewPage> {
             ShimmerBlock(width: 152, height: 20),
             SizedBox(height: 12),
             ShimmerBlock(height: 140, radius: 8),
+            SizedBox(height: 4),
+            ShimmerBlock(width: 96, height: 10),
           ]),
         ),
       );
@@ -540,12 +712,12 @@ class _OverviewPageState extends State<OverviewPage> {
     );
   }
 
-  /// 按当前范围取序列：「今天」铺 24 个小时槽，其余按自然日累加。
+  /// 按当前范围取序列：单日铺 24 个小时槽，其余按自然日累加。
   List<double> _series(
     List<KeyUsageGroup> groups,
     double Function(KeyUsagePoint) pick,
   ) {
-    if (_period.isHourly) {
+    if (_range.isHourly) {
       final slots = List<double>.filled(24, 0);
       for (final group in groups) {
         for (final point in group.points) {
@@ -571,7 +743,7 @@ class _OverviewPageState extends State<OverviewPage> {
 
   /// 当前范围覆盖的自然日，格式与接口返回的 date 一致（yyyy-MM-dd）。
   List<String> _dayKeys() {
-    final (start, end) = _period.resolve();
+    final (start, end) = _range.resolve();
     final keys = <String>[];
     var day = DateTime(start.year, start.month, start.day);
     while (day.isBefore(end)) {
@@ -583,24 +755,33 @@ class _OverviewPageState extends State<OverviewPage> {
     return keys;
   }
 
+  /// 每个点的完整标签，tooltip 用这份，横轴再用抽稀版。
+  List<String> _fullLabels() {
+    if (_range.isHourly) {
+      return List.generate(24, (h) => '${h.toString().padLeft(2, '0')}:00');
+    }
+    return [
+      for (final day in _dayKeys())
+        '${int.parse(day.substring(5, 7))}/${int.parse(day.substring(8, 10))}',
+    ];
+  }
+
   /// 横轴标签：小时只打 0/6/12/18/23；按天时首尾必显示，中间按跨度抽稀。
   List<String> _axisLabels() {
-    if (_period.isHourly) {
+    final full = _fullLabels();
+    if (_range.isHourly) {
       return List.generate(
-        24,
+        full.length,
         (h) => (h == 0 || h == 6 || h == 12 || h == 18 || h == 23)
-            ? '${h.toString().padLeft(2, '0')}:00'
+            ? full[h]
             : '',
       );
     }
-    final days = _dayKeys();
-    final count = days.length;
+    final count = full.length;
     final step = count <= 8 ? 1 : (count / 6).ceil();
     return [
       for (var i = 0; i < count; i++)
-        if (i % step == 0 || i == count - 1)
-          '${int.parse(days[i].substring(5, 7))}/${int.parse(days[i].substring(8, 10))}'
-        else '',
+        if (i % step == 0 || i == count - 1) full[i] else '',
     ];
   }
 
@@ -609,6 +790,7 @@ class _OverviewPageState extends State<OverviewPage> {
     String value,
     List<double> values,
     IconData icon,
+    String Function(double) format,
   ) {
     if (values.isEmpty) return const SizedBox.shrink();
     final peak = values.reduce((a, b) => a > b ? a : b);
@@ -624,7 +806,16 @@ class _OverviewPageState extends State<OverviewPage> {
                 style: const TextStyle(fontWeight: FontWeight.bold)),
           ]),
           const SizedBox(height: 12),
-          SizedBox(height: 140, child: _buildBarChart(values)),
+          SizedBox(
+            height: 140,
+            child: _buildBarChart(values, _fullLabels(), format),
+          ),
+          const SizedBox(height: 4),
+          Text('点击柱子查看数值',
+              style: TextStyle(
+                fontSize: 10,
+                color: Theme.of(context).colorScheme.onSurfaceVariant,
+              )),
         ]),
       ),
     );
@@ -632,8 +823,9 @@ class _OverviewPageState extends State<OverviewPage> {
 
   Widget _buildKeyBlock(KeyUsageGroup group) {
     final hourly = _series([group], (p) => p.cost);
-    final labels = _axisLabels();
-    final title = _keyLabel(group);
+    final labels = _fullLabels();
+    final axisLabels = _axisLabels();
+    final title = group.keyName.isEmpty ? '未命名 Key' : group.keyName;
     return Card(
       child: Padding(
         padding: const EdgeInsets.all(AppStyles.cardPadding),
@@ -648,14 +840,36 @@ class _OverviewPageState extends State<OverviewPage> {
                   style: const TextStyle(fontSize: 12, color: AppColors.granted)),
             ],
           ),
-          if (group.model.isNotEmpty && group.model != group.keyName) ...[
-            const SizedBox(height: 2),
-            Text('模型 ${group.model}',
-                style: const TextStyle(fontSize: 11, color: AppColors.chartSecondary)),
+          if (group.models.isNotEmpty) ...[
+            const SizedBox(height: 4),
+            Wrap(
+              spacing: 6,
+              runSpacing: 4,
+              children: [
+                for (final model in group.models) _modelChip(model),
+              ],
+            ),
           ],
           const SizedBox(height: 12),
-          SizedBox(height: 120, child: _buildAreaChart(hourly, labels)),
+          SizedBox(
+            height: 120,
+            child: _buildAreaChart(hourly, labels, axisLabels),
+          ),
         ]),
+      ),
+    );
+  }
+
+  Widget _modelChip(String model) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+      decoration: BoxDecoration(
+        color: AppColors.chartPrimary.withValues(alpha: 0.10),
+        borderRadius: BorderRadius.circular(4),
+      ),
+      child: Text(
+        model,
+        style: const TextStyle(fontSize: 11, color: AppColors.chartPrimary),
       ),
     );
   }
@@ -678,11 +892,37 @@ class _OverviewPageState extends State<OverviewPage> {
 
   double _barWidth(int count) => count <= 7 ? 10 : (count <= 16 ? 6 : 4);
 
-  Widget _buildBarChart(List<double> values) {
+  Widget _buildBarChart(
+    List<double> values,
+    List<String> labels,
+    String Function(double) format,
+  ) {
     final peak = values.reduce((a, b) => a > b ? a : b);
-    final labels = _axisLabels();
+    final scheme = Theme.of(context).colorScheme;
     return BarChart(BarChartData(
-      barTouchData: BarTouchData(enabled: false),
+      // 打开触摸提示：点某根柱子就显示该时间点的具体数值。
+      barTouchData: BarTouchData(
+        enabled: true,
+        touchTooltipData: BarTouchTooltipData(
+          getTooltipColor: (_) => scheme.inverseSurface,
+          tooltipRoundedRadius: 8,
+          tooltipPadding:
+              const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+          tooltipMargin: 6,
+          fitInsideHorizontally: true,
+          fitInsideVertically: true,
+          getTooltipItem: (group, groupIndex, rod, rodIndex) {
+            final index = group.x.toInt();
+            final label = index >= 0 && index < labels.length
+                ? labels[index]
+                : '';
+            return BarTooltipItem(
+              '$label  ${format(rod.toY)}',
+              TextStyle(color: scheme.onInverseSurface, fontSize: 12),
+            );
+          },
+        ),
+      ),
       gridData: FlGridData(
         show: true,
         drawVerticalLine: false,
@@ -692,7 +932,7 @@ class _OverviewPageState extends State<OverviewPage> {
         ),
       ),
       titlesData: FlTitlesData(
-        bottomTitles: AxisTitles(sideTitles: _bottomTitles(labels)),
+        bottomTitles: AxisTitles(sideTitles: _bottomTitles(_axisLabels())),
         leftTitles: const AxisTitles(sideTitles: SideTitles(showTitles: false)),
         topTitles: const AxisTitles(sideTitles: SideTitles(showTitles: false)),
         rightTitles: const AxisTitles(sideTitles: SideTitles(showTitles: false)),
@@ -714,12 +954,35 @@ class _OverviewPageState extends State<OverviewPage> {
     ));
   }
 
-  Widget _buildAreaChart(List<double> values, List<String> labels) {
+  Widget _buildAreaChart(
+    List<double> values,
+    List<String> labels,
+    List<String> axisLabels,
+  ) {
     final spots = <FlSpot>[
       for (var i = 0; i < values.length; i++) FlSpot(i.toDouble(), values[i]),
     ];
+    final scheme = Theme.of(context).colorScheme;
     return LineChart(LineChartData(
-      lineTouchData: LineTouchData(enabled: false),
+      lineTouchData: LineTouchData(
+        enabled: true,
+        touchTooltipData: LineTouchTooltipData(
+          getTooltipColor: (_) => scheme.inverseSurface,
+          tooltipRoundedRadius: 8,
+          tooltipPadding:
+              const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+          fitInsideHorizontally: true,
+          fitInsideVertically: true,
+          getTooltipItems: (touchedSpots) => [
+            for (final spot in touchedSpots)
+              LineTooltipItem(
+                '${spot.x.toInt() >= 0 && spot.x.toInt() < labels.length ? labels[spot.x.toInt()] : ''}'
+                '  ¥${spot.y.toStringAsFixed(2)}',
+                TextStyle(color: scheme.onInverseSurface, fontSize: 12),
+              ),
+          ],
+        ),
+      ),
       gridData: FlGridData(
         show: true,
         drawVerticalLine: false,
@@ -729,7 +992,7 @@ class _OverviewPageState extends State<OverviewPage> {
         ),
       ),
       titlesData: FlTitlesData(
-        bottomTitles: AxisTitles(sideTitles: _bottomTitles(labels)),
+        bottomTitles: AxisTitles(sideTitles: _bottomTitles(axisLabels)),
         leftTitles: const AxisTitles(sideTitles: SideTitles(showTitles: false)),
         topTitles: const AxisTitles(sideTitles: SideTitles(showTitles: false)),
         rightTitles: const AxisTitles(sideTitles: SideTitles(showTitles: false)),
@@ -762,26 +1025,5 @@ class _OverviewPageState extends State<OverviewPage> {
     if (value >= 1000000) return '${(value / 1000000).toStringAsFixed(2)}M';
     if (value >= 1000) return '${(value / 1000).toStringAsFixed(1)}K';
     return '$value';
-  }
-
-  Widget _buildPieChart(Balance balance) {
-    final total = balance.toppedUp + balance.granted;
-    if (total <= 0) return const Center(child: Text('暂无余额数据'));
-    return PieChart(PieChartData(sections: [
-      PieChartSectionData(
-        value: balance.toppedUp,
-        color: AppColors.toppedUp,
-        title: '充值 ${(balance.toppedUp / total * 100).toStringAsFixed(0)}%',
-        radius: 70,
-        titleStyle: const TextStyle(color: Colors.white, fontSize: 12),
-      ),
-      PieChartSectionData(
-        value: balance.granted,
-        color: AppColors.chartSecondary,
-        title: '赠送 ${(balance.granted / total * 100).toStringAsFixed(0)}%',
-        radius: 70,
-        titleStyle: const TextStyle(color: Colors.white, fontSize: 12),
-      ),
-    ]));
   }
 }
