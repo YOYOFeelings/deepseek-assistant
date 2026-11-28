@@ -1,14 +1,19 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 YOYOFeelings (https://github.com/YOYOFeelings/deepseek-assistant)
-// 本文件是 DeepSeek 助手的一部分，以 AGPL-3.0 授权；修改后分发必须同样开源。
+// 本文件是 Deepseek KRY 的一部分，以 AGPL-3.0 授权；修改后分发必须同样开源。
 // 移除本声明或以闭源方式二次发布，均违反许可证条款。
 
 import 'dart:convert';
 
+import 'dart:math' as math;
+
 import 'package:http/http.dart' as http;
 
 import '../core/api_exception.dart';
+import '../core/app_log.dart';
+import '../core/app_prefs.dart';
 import '../core/constants.dart';
+import '../core/native_bridge.dart';
 import '../core/token_store.dart';
 import '../models/models.dart';
 
@@ -19,6 +24,7 @@ import '../models/models.dart';
 class ApiConfig {
   static const String baseUrl = 'https://platform.deepseek.com';
   static const String webLoginUrl = '$baseUrl/';
+  static const String webSignInUrl = '$baseUrl/sign_in';
 
   /// 官方前端网关注入的 x-app-version，接口会校验该头。
   static const String appVersion = '20240425.0';
@@ -31,7 +37,8 @@ class ApiConfig {
   static const String currentUser = '/auth-api/v0/users/current';
   static const String identityVerification = '/api/v1/my_identity_verification';
   static const String login = '/auth-api/v0/users/login';
-  static const String loginByMobileSms = '/auth-api/v0/users/login_by_mobile_sms';
+  static const String loginByMobileSms =
+      '/auth-api/v0/users/login_by_mobile_sms';
   static const String createSmsCode = '/api/v0/users/create_sms_verification_code';
 
   // ---- 登录设备与会话 ----
@@ -76,6 +83,9 @@ class DeepSeekApi {
 
   String? _token;
 
+  /// 任意请求拿到 401 / 凭证失效时触发，外层据此自动退回登录页。
+  void Function()? onAuthExpired;
+
   bool get isLoggedIn => _token != null;
 
   /// 头像等图片资源也要带上同一个凭证，官方有时把头像放在需要登录的路径下。
@@ -108,6 +118,121 @@ class DeepSeekApi {
     await _store.clear();
   }
 
+  /// 手机号 + 短信验证码登录。
+  ///
+  /// payload 与官方前端 login_by_mobile_sms 完全一致：
+  /// {region, locale, mobile_number, area_code, sms_verification_code, device_id, os}。
+  /// 验证码由官方页面在完成人机验证后发出，App 不代替用户过验证。
+  Future<UserProfile> loginBySms({
+    required String mobile,
+    required String code,
+    String areaCode = '+86',
+  }) async {
+    final device = await NativeBridge.deviceInfo();
+    final result = await _sendWithHeaders(
+      ApiConfig.loginByMobileSms,
+      method: 'POST',
+      body: {
+        'region': 'CN',
+        'locale': 'zh_CN',
+        'mobile_number': mobile,
+        'area_code': areaCode,
+        'sms_verification_code': code,
+        'device_id': appPrefs.deviceId,
+        'os': device.os,
+      },
+    );
+    final token = _extractToken(result.data, result.headers);
+    if (token.isEmpty) {
+      appLog.warn('Auth', '短信登录成功但响应里没有凭证');
+      throw const ApiException(
+        ApiCodes.clientUnknown,
+        '登录成功但没有拿到凭证，请改用微信扫码登录',
+      );
+    }
+    return login(token);
+  }
+
+  /// 账号密码登录。
+  ///
+  /// 官方平台主入口已经改成验证码与微信扫码，密码登录只在部分账号上可用；
+  /// 失败时如实提示，不假装成功。
+  Future<UserProfile> loginWithPassword({
+    required String account,
+    required String password,
+  }) async {
+    final value = account.trim();
+    if (value.isEmpty || password.isEmpty) {
+      throw const ApiException(ApiCodes.clientUnknown, '请输入账号和密码');
+    }
+    final device = await NativeBridge.deviceInfo();
+    final isPhone = RegExp(r'^\d{6,15}$').hasMatch(value);
+    final result = await _sendWithHeaders(
+      ApiConfig.login,
+      method: 'POST',
+      body: {
+        if (isPhone) 'mobile_number': value,
+        if (isPhone) 'area_code': '+86',
+        if (!isPhone) 'email': value,
+        'password': password,
+        'locale': 'zh_CN',
+        'device_id': appPrefs.deviceId,
+        'os': device.os,
+      },
+    );
+    final token = _extractToken(result.data, result.headers);
+    if (token.isEmpty) {
+      throw const ApiException(
+        ApiCodes.clientUnknown,
+        '这个账号没有开通密码登录，请用验证码或微信扫码登录',
+      );
+    }
+    return login(token);
+  }
+
+  /// 从响应体、响应头、Set-Cookie 里找凭证。
+  ///
+  /// 官方不同端的登录接口返回位置不一致，这里逐一兜底；
+  /// 找不到就返回空串，由调用方提示用户换一种登录方式。
+  String _extractToken(dynamic data, Map<String, String> headers) {
+    bool looksLikeToken(String value) =>
+        value.length >= 30 && !value.contains(' ') && !value.contains('<');
+
+    if (data is Map) {
+      for (final key in const [
+        'token',
+        'access_token',
+        'accessToken',
+        'signature',
+        'jwt',
+      ]) {
+        final value = data[key];
+        if (value is String && looksLikeToken(value)) return value;
+      }
+      final user = data['user'];
+      if (user is Map) {
+        for (final key in const ['token', 'access_token', 'signature']) {
+          final value = user[key];
+          if (value is String && looksLikeToken(value)) return value;
+        }
+      }
+    }
+
+    for (final entry in headers.entries) {
+      final name = entry.key.toLowerCase();
+      if (name.contains('token') && looksLikeToken(entry.value)) {
+        return entry.value;
+      }
+      if (name == 'set-cookie') {
+        final match = RegExp(r'userToken=([^;,\s]+)').firstMatch(entry.value);
+        if (match != null && looksLikeToken(match.group(1)!)) {
+          return match.group(1)!;
+        }
+      }
+    }
+    return '';
+  }
+
   Map<String, String> get _headers => {
         'User-Agent': ApiConfig.userAgent,
         'Accept': 'application/json',
@@ -119,7 +244,25 @@ class DeepSeekApi {
       };
 
   /// 统一请求入口：发请求、判 HTTP 状态、解三层响应体。
+  ///
+  /// 每一种失败都会写日志。上游返回空、返回 HTML（被 WAF 拦）、返回非 JSON
+  /// 这几种最容易让页面直接崩，所以单独识别并给出能读懂的中文提示。
   Future<dynamic> _send(
+    String path, {
+    String method = 'GET',
+    Map<String, dynamic>? body,
+    Map<String, String>? query,
+  }) async {
+    final result = await _sendWithHeaders(
+      path,
+      method: method,
+      body: body,
+      query: query,
+    );
+    return result.data;
+  }
+
+  Future<({dynamic data, Map<String, String> headers})> _sendWithHeaders(
     String path, {
     String method = 'GET',
     Map<String, dynamic>? body,
@@ -127,19 +270,51 @@ class DeepSeekApi {
   }) async {
     final uri = Uri.parse('${ApiConfig.baseUrl}$path')
         .replace(queryParameters: query);
+    final stopwatch = Stopwatch()..start();
     http.Response response;
     try {
       response = await _execute(uri, method, body)
           .timeout(ApiConfig.requestTimeout);
     } on http.ClientException catch (e) {
+      appLog.error('API', '$method $path 连接失败', e.message);
       throw ApiException(ApiCodes.noConnection, '无法连接 DeepSeek：${e.message}');
     } catch (e) {
+      appLog.error('API', '$method $path 请求异常', e);
       throw _timeoutOrNetworkError(e);
     }
 
-    _checkHttpStatus(response.statusCode);
-    final payload = _decodeJson(response.bodyBytes);
-    return _unwrap(payload);
+    final elapsed = stopwatch.elapsedMilliseconds;
+    final status = response.statusCode;
+    appLog.info('API', '$method $path → $status (${elapsed}ms)');
+
+    // 空响应：网关 502 常见，直接说清楚，别让 JSON 解析抛原始异常。
+    if (response.bodyBytes.isEmpty) {
+      appLog.warn('API', '$method $path 返回空响应（HTTP $status）');
+      throw const ApiException(
+          ApiCodes.badResponse, '服务器返回了空内容，请稍后重试');
+    }
+
+    _checkHttpStatus(status);
+
+    final text = utf8.decode(response.bodyBytes, allowMalformed: true);
+    final head = text.trimLeft();
+    if (head.startsWith('<')) {
+      // 返回 HTML 基本只有两种可能：被风控拦到验证页，或接口路径已经变了。
+      final snippet = text.substring(0, math.min(180, text.length))
+          .replaceAll(RegExp(r'\s+'), ' ');
+      appLog.error('API', '$method $path 返回 HTML 而不是 JSON', snippet);
+      throw const ApiException(
+        ApiCodes.badResponse,
+        '接口返回了网页而不是数据，可能被风控拦截或接口已改版',
+      );
+    }
+    if (head.isEmpty) {
+      appLog.warn('API', '$method $path 响应体为空白字符');
+      throw const ApiException(ApiCodes.badResponse, '服务器没有返回数据');
+    }
+
+    final payload = _decodeJson(response.bodyBytes, path: path);
+    return (data: _unwrap(payload), headers: response.headers);
   }
 
   Future<http.Response> _execute(
@@ -170,6 +345,8 @@ class DeepSeekApi {
   void _checkHttpStatus(int status) {
     if (status == HttpStatus.unauthorized) {
       _token = null;
+      appLog.warn('API', '凭证失效（HTTP 401），退回登录页');
+      onAuthExpired?.call();
       throw const ApiException(
         ApiCodes.invalidToken, '登录凭证无效或已过期，请重新登录');
     }
@@ -182,11 +359,15 @@ class DeepSeekApi {
     }
   }
 
-  dynamic _decodeJson(List<int> bytes) {
+  dynamic _decodeJson(List<int> bytes, {String path = ''}) {
+    final text = utf8.decode(bytes, allowMalformed: true);
     try {
-      return jsonDecode(utf8.decode(bytes));
-    } catch (_) {
-      throw const ApiException(ApiCodes.badResponse, '上游返回非 JSON');
+      return jsonDecode(text);
+    } catch (e) {
+      final snippet = text.substring(0, math.min(200, text.length))
+          .replaceAll(RegExp(r'\s+'), ' ');
+      appLog.error('API', '上游返回非 JSON：$path', '${e.runtimeType}: $snippet');
+      throw const ApiException(ApiCodes.badResponse, '上游返回非 JSON，请稍后重试');
     }
   }
 
@@ -198,7 +379,10 @@ class DeepSeekApi {
 
     final gatewayCode = _asCode(payload['code']);
     if (gatewayCode != ApiCodes.success) {
-      if (gatewayCode == ApiCodes.invalidToken) {
+      if (gatewayCode == ApiCodes.invalidToken ||
+          gatewayCode == ApiCodes.missingToken) {
+        _token = null;
+        onAuthExpired?.call();
         throw const ApiException(ApiCodes.invalidToken, '登录凭证无效或已过期');
       }
       throw ApiException(gatewayCode,
@@ -453,16 +637,18 @@ class DeepSeekApi {
   }
 
   /// 同一时间槽的点累加：amount 与 cost 是两份独立数据，必须按 date+hour 合并。
+  /// 模型也参与合并键，否则 flash 与 pro 会在同一格里相加，再也拆不开。
   List<KeyUsagePoint> _mergePoints(List<KeyUsagePoint> points) {
     final bySlot = <String, KeyUsagePoint>{};
     for (final point in points) {
-      final slot = '${point.date}|${point.hour}';
+      final slot = '${point.date}|${point.hour}|${point.model}';
       final current = bySlot[slot];
       bySlot[slot] = current == null
           ? point
           : KeyUsagePoint(
               date: current.date,
               hour: current.hour,
+              model: current.model,
               tokens: current.tokens + point.tokens,
               requests: current.requests + point.requests,
               cost: current.cost + point.cost,
@@ -472,6 +658,19 @@ class DeepSeekApi {
       ..sort((x, y) => x.date.compareTo(y.date) == 0
           ? x.hour.compareTo(y.hour)
           : x.date.compareTo(y.date));
+  }
+
+  /// series 里的模型名。可能是字符串，也可能是 {name: ...} 对象。
+  String _seriesModel(Map series) {
+    final raw = series['model'];
+    if (raw is String && raw.isNotEmpty) return raw;
+    if (raw is Map) {
+      for (final key in const ['name', 'label', 'model', 'model_name', 'id']) {
+        final value = raw[key];
+        if (value is String && value.isNotEmpty) return value;
+      }
+    }
+    return '';
   }
 
   /// 接口的 models 字段结构不稳定，字符串、数组、对象都兼容一下。
@@ -515,6 +714,7 @@ class DeepSeekApi {
             ? '${keyInfo['tracking_id'] ?? ''}'
             : '';
         final keyName = keyInfo is Map ? '${keyInfo['name'] ?? ''}' : '';
+        final modelName = _seriesModel(series);
         final points = <KeyUsagePoint>[];
         for (final bucket in (series['buckets'] ?? [])) {
           if (bucket is! Map) continue;
@@ -534,15 +734,14 @@ class DeepSeekApi {
             hour: hour,
             tokens: tokens,
             requests: requests,
+            model: modelName,
           ));
         }
         if (points.isNotEmpty) {
           result.add(KeyUsageGroup(
             keyName: keyName,
             trackingId: trackingId,
-            models: [
-              if ('${series['model'] ?? ''}'.isNotEmpty) '${series['model']}',
-            ],
+            models: [if (modelName.isNotEmpty) modelName],
             points: points,
           ));
         }
@@ -577,6 +776,7 @@ class DeepSeekApi {
               ? '${keyInfo['tracking_id'] ?? ''}'
               : '';
           final keyName = keyInfo is Map ? '${keyInfo['name'] ?? ''}' : '';
+          final modelName = _seriesModel(series);
           final points = <KeyUsagePoint>[];
           for (final bucket in (series['buckets'] ?? [])) {
             if (bucket is! Map) continue;
@@ -586,15 +786,14 @@ class DeepSeekApi {
               date: date,
               hour: hour,
               cost: _toNum(bucket['cost']),
+              model: modelName,
             ));
           }
           if (points.isNotEmpty) {
             result.add(KeyUsageGroup(
               keyName: keyName,
               trackingId: trackingId,
-              models: [
-                if ('${series['model'] ?? ''}'.isNotEmpty) '${series['model']}',
-              ],
+              models: [if (modelName.isNotEmpty) modelName],
               points: points,
             ));
           }
@@ -619,6 +818,10 @@ class DeepSeekApi {
     for (final item in tokens) {
       if (item is! Map) continue;
       final label = item['label'];
+      // 官方不同端返回的 os 值格式不一致（枚举、数字、完整名称都见过），
+      // 原样记一条日志，界面上认不出时能据此补充映射。
+      appLog.info('Devices', '设备 ${item['device_name'] ?? '?'} 的 os 原始值：'
+          '${item['os'] ?? '(空)'}');
       devices.add(LoginDevice(
         tokenId: '${item['token_id'] ?? ''}',
         name: '${item['device_name'] ?? ''}',

@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 YOYOFeelings (https://github.com/YOYOFeelings/deepseek-assistant)
-// 本文件是 DeepSeek 助手的一部分，以 AGPL-3.0 授权；修改后分发必须同样开源。
+// 本文件是 Deepseek KRY 的一部分，以 AGPL-3.0 授权；修改后分发必须同样开源。
 // 移除本声明或以闭源方式二次发布，均违反许可证条款。
 
-import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 
 import 'core/app_colors.dart';
+import 'core/app_log.dart';
+import 'core/app_prefs.dart';
 import 'core/provenance.dart';
 import 'core/service_locator.dart';
 import 'core/web_session.dart';
@@ -16,8 +17,16 @@ import 'widgets/home_shell.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  // 版权横幅会随 AOT 编译进入产物，release 包的 logcat 里同样可见。
+
+  // 先装日志与全局异常兜底，后面任何一步出错都能留下记录，
+  // 不会出现「点一下就闪退、什么都没有」的情况。
+  AppLog.installGlobalHandlers();
+  await AppLog.instance.load();
+  await appPrefs.load();
+
+  appLog.info('Boot', 'Deepseek KRY ${Provenance.appVersion} 启动');
   debugPrint(Provenance.bootBanner);
+
   await deepSeekApi.restore();
   await dataCache.init();
   runApp(const DeepSeekApp());
@@ -30,9 +39,9 @@ class DeepSeekApp extends StatelessWidget {
   Widget build(BuildContext context) {
     return ValueNotifierBuilder(
       builder: (context, themeMode, setTheme) => MaterialApp(
-        title: 'DeepSeek 助手',
+        title: Provenance.appName,
         debugShowCheckedModeBanner: false,
-        // 日期区间选择器等系统组件跟随中文，否则会是英文的 Cancel/OK。
+        // 日期选择器等系统组件跟随中文，否则会出现英文的 Cancel / OK。
         locale: const Locale('zh', 'CN'),
         supportedLocales: const [Locale('zh', 'CN'), Locale('en', 'US')],
         localizationsDelegates: const [
@@ -58,26 +67,66 @@ class DeepSeekApp extends StatelessWidget {
             borderRadius: AppStyles.cardBorderRadius,
           ),
         ),
+        pageTransitionsTheme: const PageTransitionsTheme(
+          builders: {
+            // 统一用淡入 + 轻微上移，比默认的整屏横推轻一些。
+            TargetPlatform.android: _FadeThroughTransitionBuilder(),
+            TargetPlatform.iOS: _FadeThroughTransitionBuilder(),
+          },
+        ),
       );
 }
 
+/// 页面切换动画：淡入 + 8px 上移，曲线偏缓，不会有生硬的推屏感。
+class _FadeThroughTransitionBuilder extends PageTransitionsBuilder {
+  const _FadeThroughTransitionBuilder();
+
+  @override
+  Widget buildTransitions<T>(
+    PageRoute<T> route,
+    BuildContext context,
+    Animation<double> animation,
+    Animation<double> secondaryAnimation,
+    Widget child,
+  ) {
+    final curved = CurvedAnimation(
+      parent: animation,
+      curve: Curves.easeOutCubic,
+      reverseCurve: Curves.easeInCubic,
+    );
+    return FadeTransition(
+      opacity: curved,
+      child: SlideTransition(
+        position: Tween<Offset>(
+          begin: const Offset(0, 0.02),
+          end: Offset.zero,
+        ).animate(curved),
+        child: child,
+      ),
+    );
+  }
+}
+
 /// 主题模式状态，避免在工程里引入额外的状态管理依赖。
-class ValueNotifierBuilder extends StatefulWidget {
-  final Widget Function(BuildContext, ThemeMode, void Function(ThemeMode)) builder;
+///
+/// 监听全局 notifier，设置页改完立即生效；同时写回本地，下次启动还是这个模式。
+class ValueNotifierBuilder extends StatelessWidget {
+  final Widget Function(BuildContext, ThemeMode, void Function(ThemeMode))
+      builder;
 
   const ValueNotifierBuilder({super.key, required this.builder});
 
   @override
-  State<ValueNotifierBuilder> createState() => _ValueNotifierBuilderState();
-}
-
-class _ValueNotifierBuilderState extends State<ValueNotifierBuilder> {
-  ThemeMode _mode = ThemeMode.system;
-
-  void _setMode(ThemeMode mode) => setState(() => _mode = mode);
-
-  @override
-  Widget build(BuildContext context) => widget.builder(context, _mode, _setMode);
+  Widget build(BuildContext context) {
+    return ValueListenableBuilder<ThemeMode>(
+      valueListenable: themeModeNotifier,
+      builder: (context, mode, _) => builder(context, mode, (next) {
+        themeModeNotifier.value = next;
+        appPrefs.themeMode = next;
+        appPrefs.save();
+      }),
+    );
+  }
 }
 
 class AuthGate extends StatefulWidget {
@@ -94,6 +143,26 @@ class _AuthGateState extends State<AuthGate> {
   void initState() {
     super.initState();
     _isLoggedIn = deepSeekApi.isLoggedIn;
+    // 任何接口拿到 401 / 凭证失效，都自动退回登录页，而不是留在一堆报错的页面里。
+    deepSeekApi.onAuthExpired = _handleAuthExpired;
+  }
+
+  @override
+  void dispose() {
+    deepSeekApi.onAuthExpired = null;
+    super.dispose();
+  }
+
+  void _handleAuthExpired() {
+    if (!_isLoggedIn) return;
+    // 可能在任意异步回调里触发，等这一帧结束再改状态。
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_isLoggedIn) return;
+      setState(() => _isLoggedIn = false);
+      dataCache.clear();
+      WebSession.clear();
+      appLog.warn('Auth', '凭证失效，已自动退回登录页');
+    });
   }
 
   /// 登录成功后按新 token 重新加载缓存，避免换账号串数据。
@@ -104,20 +173,24 @@ class _AuthGateState extends State<AuthGate> {
 
   /// 退出登录要把三份状态一起清掉，否则会「退不干净」：
   /// 1. 内存里的 token；2. 本地缓存快照；3. 内嵌网页的 cookie / localStorage。
-  /// 第 3 点最容易被忽略——网页里的 userToken 还活着，回到登录页就会被轮询到，
-  /// 表现为退出后又自动登录。
   Future<void> _handleLogout() async {
     setState(() => _isLoggedIn = false);
     await Future.wait([
       dataCache.clear(),
       WebSession.clear(),
     ]);
+    appLog.info('Auth', '已退出登录');
   }
 
   @override
   Widget build(BuildContext context) {
-    return _isLoggedIn
-        ? HomeShell(onLogout: _handleLogout)
-        : LoginPage(onLogin: _handleLogin);
+    return AnimatedSwitcher(
+      duration: const Duration(milliseconds: 320),
+      switchInCurve: Curves.easeOutCubic,
+      switchOutCurve: Curves.easeIn,
+      child: _isLoggedIn
+          ? HomeShell(key: const ValueKey('home'), onLogout: _handleLogout)
+          : LoginPage(key: const ValueKey('login'), onLogin: _handleLogin),
+    );
   }
 }

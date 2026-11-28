@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 YOYOFeelings (https://github.com/YOYOFeelings/deepseek-assistant)
-// 本文件是 DeepSeek 助手的一部分，以 AGPL-3.0 授权；修改后分发必须同样开源。
+// 本文件是 Deepseek KRY 的一部分，以 AGPL-3.0 授权；修改后分发必须同样开源。
 // 移除本声明或以闭源方式二次发布，均违反许可证条款。
 
 import 'package:flutter/material.dart';
 
 import '../core/api_exception.dart';
 import '../core/app_colors.dart';
+import '../core/app_log.dart';
 import '../core/service_locator.dart';
 import '../core/web_session.dart';
 import '../models/models.dart';
@@ -36,24 +37,42 @@ class _DevicesPageState extends State<DevicesPage> {
   @override
   void initState() {
     super.initState();
-    _load();
+    // 有缓存先显示，避免每次进来都先空一片。
+    final cached = dataCache.devices;
+    if (cached != null) {
+      _devices = cached;
+      _isLoading = false;
+    }
+    _load(silent: cached != null);
   }
 
-  Future<void> _load() async {
-    setState(() {
-      _isLoading = true;
-      _errorMessage = null;
-    });
+  Future<void> _load({bool silent = false}) async {
+    if (!silent) {
+      setState(() {
+        _isLoading = true;
+        _errorMessage = null;
+      });
+    }
     try {
       final devices = await deepSeekApi.fetchLoginDevices();
       if (!mounted) return;
-      setState(() => _devices = devices);
+      setState(() {
+        _devices = devices;
+        _errorMessage = null;
+      });
+      await dataCache.saveDevices(devices);
     } on ApiException catch (e) {
       if (!mounted) return;
-      setState(() => _errorMessage = e.message);
+      if (_devices.isEmpty) {
+        setState(() => _errorMessage = e.message);
+      }
+      appLog.warn('Devices', '读取登录设备失败：${e.message}');
     } catch (e) {
       if (!mounted) return;
-      setState(() => _errorMessage = '读取登录设备失败：$e');
+      appLog.error('Devices', '读取登录设备异常', e);
+      if (_devices.isEmpty) {
+        setState(() => _errorMessage = '读取登录设备失败：$e');
+      }
     } finally {
       if (mounted) setState(() => _isLoading = false);
     }
@@ -84,9 +103,10 @@ class _DevicesPageState extends State<DevicesPage> {
     try {
       await deepSeekApi.revokeLoginDevice(device.tokenId);
       if (!mounted) return;
-      setState(() {
-        _devices = _devices.where((d) => d.tokenId != device.tokenId).toList();
-      });
+      final remaining =
+          _devices.where((d) => d.tokenId != device.tokenId).toList();
+      setState(() => _devices = remaining);
+      await dataCache.saveDevices(remaining);
       _toast('已注销该设备');
     } on ApiException catch (e) {
       _toast(e.message);
@@ -146,14 +166,14 @@ class _DevicesPageState extends State<DevicesPage> {
         title: const Text('登录设备'),
         actions: [
           IconButton(
-            onPressed: _isLoading ? null : _load,
+            onPressed: _isLoading ? null : () => _load(silent: _devices.isNotEmpty),
             icon: const Icon(Icons.refresh),
             tooltip: '刷新',
           ),
         ],
       ),
       body: RefreshIndicator(
-        onRefresh: _load,
+        onRefresh: () => _load(silent: true),
         child: ListView(
           padding: const EdgeInsets.all(AppStyles.pagePadding),
           children: [
@@ -232,7 +252,7 @@ class _DevicesPageState extends State<DevicesPage> {
             Text(_errorMessage!, textAlign: TextAlign.center),
             const SizedBox(height: 12),
             FilledButton.icon(
-              onPressed: _load,
+              onPressed: () => _load(),
               icon: const Icon(Icons.refresh),
               label: const Text('重试'),
             ),
@@ -266,7 +286,7 @@ class _DevicesPageState extends State<DevicesPage> {
               radius: 20,
               backgroundColor: scheme.surfaceContainerHighest,
               child: Icon(
-                _iconFor(device.os),
+                _iconFor(device.osLabel),
                 size: 20,
                 color: scheme.onSurfaceVariant,
               ),
@@ -279,7 +299,7 @@ class _DevicesPageState extends State<DevicesPage> {
                   Row(children: [
                     Flexible(
                       child: Text(
-                        device.name.isEmpty ? '未知设备' : device.name,
+                        device.title,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: const TextStyle(fontWeight: FontWeight.w600),
@@ -296,7 +316,7 @@ class _DevicesPageState extends State<DevicesPage> {
                   const SizedBox(height: 3),
                   Text(
                     [
-                      if (device.os.isNotEmpty) device.os,
+                      device.osLabel,
                       if (device.createdAt.isNotEmpty) '登录于 ${device.createdAt}',
                     ].join(' · '),
                     style: TextStyle(
@@ -338,15 +358,23 @@ class _DevicesPageState extends State<DevicesPage> {
         child: Text(text, style: TextStyle(fontSize: 10, color: color)),
       );
 
-  IconData _iconFor(String os) {
-    final lower = os.toLowerCase();
-    if (lower.contains('android') || lower.contains('ios')) {
-      return Icons.phone_android;
+  IconData _iconFor(String osLabel) {
+    switch (osLabel) {
+      case 'Android':
+        return Icons.phone_android;
+      case 'iOS':
+      case 'iPadOS':
+        return Icons.phone_iphone;
+      case 'Windows':
+      case 'macOS':
+      case 'Linux':
+      case 'HarmonyOS':
+        return Icons.computer;
+      case '网页端':
+        return Icons.language;
+      default:
+        return Icons.devices_other;
     }
-    if (lower.contains('windows') || lower.contains('mac') || lower.contains('linux')) {
-      return Icons.computer;
-    }
-    return Icons.devices_other;
   }
 
   Widget _logoutAllCard() => Card(

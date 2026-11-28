@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 YOYOFeelings (https://github.com/YOYOFeelings/deepseek-assistant)
-// 本文件是 DeepSeek 助手的一部分，以 AGPL-3.0 授权；修改后分发必须同样开源。
+// 本文件是 Deepseek KRY 的一部分，以 AGPL-3.0 授权；修改后分发必须同样开源。
 // 移除本声明或以闭源方式二次发布，均违反许可证条款。
 
 /// 版权、协议与项目来源的唯一集中声明处。
@@ -12,10 +12,10 @@ class Provenance {
   const Provenance._();
 
   /// 项目名称。
-  static const String appName = 'DeepSeek 助手';
+  static const String appName = 'Deepseek KRY';
 
   /// 应用版本，需与 pubspec.yaml 的 version 字段保持一致。
-  static const String appVersion = '1.2.0';
+  static const String appVersion = '2.0.0';
 
   /// 版权所有者，同时是仓库所有者。
   static const String owner = 'YOYOFeelings';
@@ -57,7 +57,7 @@ class Provenance {
   /// 启动日志横幅。release 包同样会打印，便于从 logcat 反查版本来源。
   static const String bootBanner = '\n'
       '╭──────────────────────────────────────────────────────╮\n'
-      '│  DeepSeek 助手 · $licenseId\n'
+      '│  Deepseek KRY · $licenseId\n'
       '│  Copyright (C) 2026 $owner\n'
       '│  $repository\n'
       '│  修改后分发必须开源，具体见 $licenseUrl\n'

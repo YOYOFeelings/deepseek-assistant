@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 YOYOFeelings (https://github.com/YOYOFeelings/deepseek-assistant)
-// 本文件是 DeepSeek 助手的一部分，以 AGPL-3.0 授权；修改后分发必须同样开源。
+// 本文件是 Deepseek KRY 的一部分，以 AGPL-3.0 授权；修改后分发必须同样开源。
 // 移除本声明或以闭源方式二次发布，均违反许可证条款。
 
 import 'package:flutter/material.dart';
@@ -27,19 +27,43 @@ class _RechargeRecordsPageState extends State<RechargeRecordsPage> {
   @override
   void initState() {
     super.initState();
-    _loadRecords();
+    // 有缓存就直接显示，不再每次都先闪一遍骨架。
+    final cached = dataCache.billing;
+    if (cached != null) {
+      _records = cached;
+      _isLoading = false;
+    }
+    _loadRecords(silent: cached != null);
   }
 
-  Future<void> _loadRecords() async {
-    setState(() {
-      _isLoading = true;
-      _errorMessage = null;
-    });
+  Future<void> _loadRecords({bool silent = false}) async {
+    if (!silent) {
+      setState(() {
+        _isLoading = true;
+        _errorMessage = null;
+      });
+    }
     try {
       final records = await deepSeekApi.fetchBillingRecords();
-      if (mounted) setState(() => _records = records);
+      if (!mounted) return;
+      setState(() {
+        _records = records;
+        _errorMessage = null;
+      });
+      await dataCache.saveBilling(records);
     } on ApiException catch (e) {
-      if (mounted) setState(() => _errorMessage = e.message);
+      if (!mounted) return;
+      if (_records.isNotEmpty) {
+        // 已有内容就只提示，不要把整页换成错误页。
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('刷新失败，显示的是缓存记录：${e.message}')),
+        );
+      } else {
+        setState(() => _errorMessage = e.message);
+      }
+    } catch (e) {
+      if (!mounted) return;
+      if (_records.isEmpty) setState(() => _errorMessage = '读取账单失败：$e');
     } finally {
       if (mounted) setState(() => _isLoading = false);
     }
@@ -52,7 +76,7 @@ class _RechargeRecordsPageState extends State<RechargeRecordsPage> {
         title: const Text('充值记录'),
         actions: [
           IconButton(
-            onPressed: _loadRecords,
+            onPressed: () => _loadRecords(silent: _records.isNotEmpty),
             icon: const Icon(Icons.refresh),
             tooltip: '刷新',
           ),
@@ -63,7 +87,7 @@ class _RechargeRecordsPageState extends State<RechargeRecordsPage> {
   }
 
   Widget _buildBody() {
-    if (_isLoading) {
+    if (_isLoading && _records.isEmpty) {
       return _buildSkeleton();
     }
     if (_errorMessage != null) {
@@ -76,7 +100,7 @@ class _RechargeRecordsPageState extends State<RechargeRecordsPage> {
             Text(_errorMessage!, textAlign: TextAlign.center),
             const SizedBox(height: 16),
             FilledButton.icon(
-              onPressed: _loadRecords,
+              onPressed: () => _loadRecords(),
               icon: const Icon(Icons.refresh),
               label: const Text('重试'),
             ),
@@ -95,7 +119,7 @@ class _RechargeRecordsPageState extends State<RechargeRecordsPage> {
     );
 
     return RefreshIndicator(
-      onRefresh: _loadRecords,
+      onRefresh: () => _loadRecords(silent: true),
       child: ListView.builder(
         padding: const EdgeInsets.all(AppStyles.pagePadding),
         itemCount: _records.length + 1,
@@ -212,53 +236,44 @@ class _RechargeRecordsPageState extends State<RechargeRecordsPage> {
     final icon = record.isGift ? Icons.card_giftcard : Icons.payments;
     final statusText = _statusText(record);
 
-    return TweenAnimationBuilder<double>(
-      tween: Tween<double>(begin: 0, end: 1),
-      duration: Duration(milliseconds: 300 + (index % 8) * 40),
-      curve: Curves.easeOutCubic,
-      builder: (context, progress, _) => Opacity(
-        opacity: progress,
-        child: Transform.translate(
-          offset: Offset(0, (1 - progress) * 20),
-          child: Card(
-            child: ListTile(
-              leading: CircleAvatar(
-                backgroundColor: color.withValues(alpha: 0.12),
-                child: Icon(icon, color: color, size: 20),
-              ),
-              title: Text(
-                record.isGift
-                    ? '赠送额度'
-                    : '充值 · ${record.channel.isEmpty ? "在线支付" : record.channel}',
-              ),
-              subtitle: Text(
-                '${record.createdAt}'
-                '${record.note != null && record.note!.isNotEmpty ? " · ${record.note}" : ""}',
-              ),
-              trailing: Column(
-                mainAxisAlignment: MainAxisAlignment.center,
-                crossAxisAlignment: CrossAxisAlignment.end,
-                children: [
-                  Text(
-                    '${record.isGift ? "+" : ""}¥${record.amount.toStringAsFixed(2)}',
-                    style: TextStyle(
-                      color: color,
-                      fontWeight: FontWeight.bold,
-                      fontSize: 15,
-                    ),
-                  ),
-                  const SizedBox(height: 2),
-                  Text(
-                    statusText,
-                    style: TextStyle(
-                      color: success ? AppColors.granted : AppColors.consumed,
-                      fontSize: 11,
-                    ),
-                  ),
-                ],
+    // 不再给每条记录做入场动画：列表滚动回收时会反复重播，
+    // 看起来就是整屏一直在闪。内容直接出现反而更稳。
+    return Card(
+      child: ListTile(
+        leading: CircleAvatar(
+          backgroundColor: color.withValues(alpha: 0.12),
+          child: Icon(icon, color: color, size: 20),
+        ),
+        title: Text(
+          record.isGift
+              ? '赠送额度'
+              : '充值 · ${record.channel.isEmpty ? "在线支付" : record.channel}',
+        ),
+        subtitle: Text(
+          '${record.createdAt}'
+          '${record.note != null && record.note!.isNotEmpty ? " · ${record.note}" : ""}',
+        ),
+        trailing: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          crossAxisAlignment: CrossAxisAlignment.end,
+          children: [
+            Text(
+              '${record.isGift ? "+" : ""}¥${record.amount.toStringAsFixed(2)}',
+              style: TextStyle(
+                color: color,
+                fontWeight: FontWeight.bold,
+                fontSize: 15,
               ),
             ),
-          ),
+            const SizedBox(height: 2),
+            Text(
+              statusText,
+              style: TextStyle(
+                color: success ? AppColors.granted : AppColors.consumed,
+                fontSize: 11,
+              ),
+            ),
+          ],
         ),
       ),
     );

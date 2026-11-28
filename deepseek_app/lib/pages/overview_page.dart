@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 YOYOFeelings (https://github.com/YOYOFeelings/deepseek-assistant)
-// 本文件是 DeepSeek 助手的一部分，以 AGPL-3.0 授权；修改后分发必须同样开源。
+// 本文件是 Deepseek KRY 的一部分，以 AGPL-3.0 授权；修改后分发必须同样开源。
 // 移除本声明或以闭源方式二次发布，均违反许可证条款。
 
 import 'package:flutter/material.dart';
@@ -10,6 +10,7 @@ import '../core/api_exception.dart';
 import '../core/app_colors.dart';
 import '../core/service_locator.dart';
 import '../models/models.dart';
+import '../widgets/date_range_dialog.dart';
 import '../widgets/md3_select.dart';
 import '../widgets/skeleton.dart';
 import 'api_keys_page.dart';
@@ -203,29 +204,26 @@ class _OverviewPageState extends State<OverviewPage> {
     return a.customStart == b.customStart && a.customEnd == b.customEnd;
   }
 
-  /// 自定义范围：直接调系统的日期区间选择器，起止日期都由用户自己定。
+  /// 自定义范围：弹一个紧凑的日期卡片，起止都由用户自己点。
+  /// 系统自带的区间选择器在手机上会铺满整屏，这里刻意不用它。
   Future<void> _pickCustomRange() async {
     final now = DateTime.now();
     final today = DateTime(now.year, now.month, now.day);
     final initial = _range.isCustom
         ? DateTimeRange(
-            start: _range.customStart ?? today.subtract(const Duration(days: 6)),
+            start: _range.customStart ??
+                today.subtract(const Duration(days: 6)),
             end: _range.customEnd ?? today,
           )
-        : DateTimeRange(start: today.subtract(const Duration(days: 6)), end: today);
+        : DateTimeRange(
+            start: today.subtract(const Duration(days: 6)),
+            end: today,
+          );
 
-    final picked = await showDateRangePicker(
-      context: context,
-      firstDate: DateTime(today.year - 2, 1, 1),
-      lastDate: today,
-      initialDateRange: initial,
-      helpText: '选择统计时间范围',
-      saveText: '确定',
-      cancelText: '取消',
-      fieldStartLabelText: '开始日期',
-      fieldEndLabelText: '结束日期',
-      errorFormatText: '日期格式不正确',
-      errorInvalidText: '超出可选范围',
+    final picked = await DateRangeDialog.show(
+      context,
+      initial: initial,
+      maxDate: today,
     );
     if (picked == null || !mounted) return;
     await _applyRange(UsageRange.custom(picked.start, picked.end));
@@ -579,15 +577,18 @@ class _OverviewPageState extends State<OverviewPage> {
         Row(children: [
           Expanded(child: loading
               ? _skeletonMetricCard()
-              : _buildMetricCard('消费金额', '¥${totalCost.toStringAsFixed(2)}')),
+              : _buildMetricCard('消费金额', totalCost,
+                  (v) => '¥${v.toStringAsFixed(2)}')),
           const SizedBox(width: AppStyles.itemGap),
           Expanded(child: loading
               ? _skeletonMetricCard()
-              : _buildMetricCard('API 请求次数', '$totalRequests 次')),
+              : _buildMetricCard('API 请求次数', totalRequests.toDouble(),
+                  (v) => '${v.round()} 次')),
           const SizedBox(width: AppStyles.itemGap),
           Expanded(child: loading
               ? _skeletonMetricCard()
-              : _buildMetricCard('Tokens', _formatCompact(totalTokens))),
+              : _buildMetricCard('Tokens', totalTokens.toDouble(),
+                  (v) => _formatCompact(v.round()))),
         ]),
         const SizedBox(height: AppStyles.sectionGap),
         if (loading) ...[
@@ -618,6 +619,8 @@ class _OverviewPageState extends State<OverviewPage> {
                 padding: const EdgeInsets.only(bottom: AppStyles.itemGap),
                 child: _buildKeyBlock(group),
               )),
+          _buildVoiceCard(groups),
+          const SizedBox(height: AppStyles.itemGap),
           _buildBarChartCard(
               'Tokens',
               _formatCompact(totalTokens),
@@ -697,7 +700,11 @@ class _OverviewPageState extends State<OverviewPage> {
         ),
       );
 
-  Widget _buildMetricCard(String label, String value) {
+  Widget _buildMetricCard(
+    String label,
+    double value,
+    String Function(double) format,
+  ) {
     return Card(
       child: Padding(
         padding: const EdgeInsets.all(14),
@@ -705,10 +712,128 @@ class _OverviewPageState extends State<OverviewPage> {
           Text(label,
               style: const TextStyle(fontSize: 12, color: AppColors.granted)),
           const SizedBox(height: 6),
-          Text(value,
-              style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+          // 数字滚动到位，切范围时不会突然换一个值。
+          TweenAnimationBuilder<double>(
+            tween: Tween<double>(begin: 0, end: value),
+            duration: const Duration(milliseconds: 460),
+            curve: Curves.easeOutCubic,
+            builder: (context, animated, _) => Text(
+              format(animated),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+            ),
+          ),
         ]),
       ),
+    );
+  }
+
+  /// ASR / TTS 用量。
+  ///
+  /// 只有账号真的调用了语音类模型才有数据；没有就明说，不拿假数字凑一张图。
+  Widget _buildVoiceCard(List<KeyUsageGroup> groups) {
+    final asr = <ModelUsage>[];
+    final tts = <ModelUsage>[];
+    for (final group in groups) {
+      for (final model in group.modelTotals) {
+        if (model.isAsr) {
+          asr.add(model);
+        } else if (model.isTts) {
+          tts.add(model);
+        }
+      }
+    }
+    ModelUsage merge(List<ModelUsage> list) => ModelUsage(
+          model: list.isEmpty ? '' : list.first.model,
+          tokens: list.fold(0, (sum, m) => sum + m.tokens),
+          requests: list.fold(0, (sum, m) => sum + m.requests),
+          cost: list.fold(0.0, (sum, m) => sum + m.cost),
+        );
+
+    final asrTotal = merge(asr);
+    final ttsTotal = merge(tts);
+    final scheme = Theme.of(context).colorScheme;
+    final peak = [asrTotal.tokens, ttsTotal.tokens]
+        .fold<int>(0, (a, b) => a > b ? a : b);
+
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(AppStyles.cardPadding),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Row(children: [
+            const Icon(Icons.graphic_eq, size: 16, color: AppColors.chartPrimary),
+            const SizedBox(width: 6),
+            const Text('ASR / TTS 用量',
+                style: TextStyle(fontWeight: FontWeight.bold)),
+            const Spacer(),
+            Text(
+              _range.label,
+              style: TextStyle(fontSize: 11, color: scheme.onSurfaceVariant),
+            ),
+          ]),
+          const SizedBox(height: 12),
+          if (peak == 0)
+            Text(
+              '当前范围没有语音模型调用。账号用到 ASR 或 TTS 模型时，'
+              '这里会分别显示各自的 Tokens、请求次数与费用。',
+              style: TextStyle(
+                fontSize: 12,
+                height: 1.6,
+                color: scheme.onSurfaceVariant,
+              ),
+            )
+          else ...[
+            _voiceRow('ASR · 语音识别', asrTotal, peak, const Color(0xFF2E7D32)),
+            const SizedBox(height: 10),
+            _voiceRow('TTS · 语音合成', ttsTotal, peak, const Color(0xFFEF6C00)),
+            const SizedBox(height: 8),
+            Text(
+              '按模型名里的 asr / tts / speech 关键词归类',
+              style: TextStyle(fontSize: 10, color: scheme.onSurfaceVariant),
+            ),
+          ],
+        ]),
+      ),
+    );
+  }
+
+  Widget _voiceRow(String label, ModelUsage usage, int peak, Color color) {
+    final scheme = Theme.of(context).colorScheme;
+    final ratio = peak <= 0 ? 0.0 : (usage.tokens / peak).clamp(0.0, 1.0);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            Expanded(child: Text(label, style: const TextStyle(fontSize: 12.5))),
+            Text(
+              '${_formatCompact(usage.tokens)} tokens',
+              style: TextStyle(fontSize: 11.5, color: scheme.onSurfaceVariant),
+            ),
+          ],
+        ),
+        const SizedBox(height: 6),
+        ClipRRect(
+          borderRadius: BorderRadius.circular(4),
+          child: TweenAnimationBuilder<double>(
+            tween: Tween<double>(begin: 0, end: ratio),
+            duration: const Duration(milliseconds: 520),
+            curve: Curves.easeOutCubic,
+            builder: (context, value, _) => LinearProgressIndicator(
+              value: value,
+              minHeight: 8,
+              backgroundColor: scheme.surfaceContainerHighest,
+              valueColor: AlwaysStoppedAnimation<Color>(color),
+            ),
+          ),
+        ),
+        const SizedBox(height: 4),
+        Text(
+          '${usage.requests} 次请求 · ¥${usage.cost.toStringAsFixed(2)}',
+          style: TextStyle(fontSize: 11, color: scheme.onSurfaceVariant),
+        ),
+      ],
     );
   }
 
@@ -821,11 +946,16 @@ class _OverviewPageState extends State<OverviewPage> {
     );
   }
 
+  /// 单个 Key 的用量块。
+  ///
+  /// 关键点：模型不合并。一个 Key 同时用过 flash 和 pro 时，
+  /// 这里按模型逐行列出 tokens、请求数与费用，费用高的排前面。
   Widget _buildKeyBlock(KeyUsageGroup group) {
     final hourly = _series([group], (p) => p.cost);
     final labels = _fullLabels();
     final axisLabels = _axisLabels();
     final title = group.keyName.isEmpty ? '未命名 Key' : group.keyName;
+    final models = group.modelTotals;
     return Card(
       child: Padding(
         padding: const EdgeInsets.all(AppStyles.cardPadding),
@@ -833,26 +963,36 @@ class _OverviewPageState extends State<OverviewPage> {
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              Expanded(child: Text(title,
+              Expanded(
+                child: Text(
+                  title,
                   style: const TextStyle(fontWeight: FontWeight.bold),
-                  maxLines: 1, overflow: TextOverflow.ellipsis)),
-              Text('API 请求次数 ${group.totalRequests}',
-                  style: const TextStyle(fontSize: 12, color: AppColors.granted)),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+              Text(
+                'API 请求次数 ${group.totalRequests}',
+                style: const TextStyle(fontSize: 12, color: AppColors.granted),
+              ),
             ],
           ),
-          if (group.models.isNotEmpty) ...[
-            const SizedBox(height: 4),
-            Wrap(
-              spacing: 6,
-              runSpacing: 4,
-              children: [
-                for (final model in group.models) _modelChip(model),
-              ],
-            ),
+          const SizedBox(height: 10),
+          if (models.isEmpty)
+            Text(
+              '这段时间没有按模型拆分的数据',
+              style: TextStyle(
+                fontSize: 12,
+                color: Theme.of(context).colorScheme.onSurfaceVariant,
+              ),
+            )
+          else ...[
+            _modelTableHeader(),
+            for (final model in models) _modelRow(model),
+            const Divider(height: 18),
           ],
-          const SizedBox(height: 12),
           SizedBox(
-            height: 120,
+            height: 110,
             child: _buildAreaChart(hourly, labels, axisLabels),
           ),
         ]),
@@ -860,18 +1000,92 @@ class _OverviewPageState extends State<OverviewPage> {
     );
   }
 
-  Widget _modelChip(String model) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-      decoration: BoxDecoration(
-        color: AppColors.chartPrimary.withValues(alpha: 0.10),
-        borderRadius: BorderRadius.circular(4),
-      ),
-      child: Text(
-        model,
-        style: const TextStyle(fontSize: 11, color: AppColors.chartPrimary),
+  Widget _modelTableHeader() {
+    final scheme = Theme.of(context).colorScheme;
+    final style = TextStyle(fontSize: 10.5, color: scheme.onSurfaceVariant);
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 6),
+      child: Row(
+        children: [
+          Expanded(child: Text('模型', style: style)),
+          SizedBox(width: 58, child: Text('Tokens', textAlign: TextAlign.right, style: style)),
+          SizedBox(width: 46, child: Text('请求', textAlign: TextAlign.right, style: style)),
+          SizedBox(width: 62, child: Text('费用', textAlign: TextAlign.right, style: style)),
+        ],
       ),
     );
+  }
+
+  Widget _modelRow(ModelUsage model) {
+    final scheme = Theme.of(context).colorScheme;
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 4),
+      child: Row(
+        children: [
+          Expanded(
+            child: Row(
+              children: [
+                Container(
+                  width: 6,
+                  height: 6,
+                  decoration: BoxDecoration(
+                    color: _modelColor(model),
+                    shape: BoxShape.circle,
+                  ),
+                ),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Text(
+                    model.displayName,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(fontSize: 12),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          SizedBox(
+            width: 58,
+            child: Text(
+              _formatCompact(model.tokens),
+              textAlign: TextAlign.right,
+              style: const TextStyle(fontSize: 12),
+            ),
+          ),
+          SizedBox(
+            width: 46,
+            child: Text(
+              '${model.requests}',
+              textAlign: TextAlign.right,
+              style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
+            ),
+          ),
+          SizedBox(
+            width: 62,
+            child: Text(
+              '¥${model.cost.toStringAsFixed(2)}',
+              textAlign: TextAlign.right,
+              style: const TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// 同一个 Key 下不同模型用不同颜色，和下面的曲线呼应。
+  Color _modelColor(ModelUsage model) {
+    if (model.isAsr) return const Color(0xFF2E7D32);
+    if (model.isTts) return const Color(0xFFEF6C00);
+    final name = model.model.toLowerCase();
+    if (name.contains('pro') || name.contains('reason')) {
+      return AppColors.chartPrimary;
+    }
+    return AppColors.chartSecondary;
   }
 
   SideTitles _bottomTitles(List<String> labels) => SideTitles(
@@ -903,6 +1117,13 @@ class _OverviewPageState extends State<OverviewPage> {
       // 打开触摸提示：点某根柱子就显示该时间点的具体数值。
       barTouchData: BarTouchData(
         enabled: true,
+        // 热区放大：柱子本身很窄，只点柱子经常点不中。
+        // 横向 ±10、纵向整块图都给响应，手指按在哪一列都算。
+        touchExtraThreshold: const EdgeInsets.symmetric(
+          horizontal: 10,
+          vertical: 40,
+        ),
+        handleBuiltInTouches: true,
         touchTooltipData: BarTouchTooltipData(
           getTooltipColor: (_) => scheme.inverseSurface,
           tooltipRoundedRadius: 8,
@@ -966,6 +1187,8 @@ class _OverviewPageState extends State<OverviewPage> {
     return LineChart(LineChartData(
       lineTouchData: LineTouchData(
         enabled: true,
+        touchSpotThreshold: 24,
+        handleBuiltInTouches: true,
         touchTooltipData: LineTouchTooltipData(
           getTooltipColor: (_) => scheme.inverseSurface,
           tooltipRoundedRadius: 8,

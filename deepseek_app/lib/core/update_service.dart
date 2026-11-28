@@ -1,0 +1,408 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 YOYOFeelings (https://github.com/YOYOFeelings/deepseek-assistant)
+// 本文件是 Deepseek KRY 的一部分，以 AGPL-3.0 授权；修改后分发必须同样开源。
+// 移除本声明或以闭源方式二次发布，均违反许可证条款。
+
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:http/http.dart' as http;
+
+import '../api/github_api.dart';
+import 'app_log.dart';
+import 'app_prefs.dart';
+import 'provenance.dart';
+
+/// 一条下载线路。
+///
+/// [prefix] 为空表示直连 GitHub；否则把原始地址拼在后面。
+/// 这些是社区常用的 GitHub 加速入口，失效很常见，所以界面上必须能测速、
+/// 能手动换线，代码里也要允许自定义。
+class DownloadProxy {
+  final String id;
+  final String name;
+  final String prefix;
+  final String note;
+
+  const DownloadProxy({
+    required this.id,
+    required this.name,
+    required this.prefix,
+    this.note = '',
+  });
+
+  bool get isDirect => prefix.isEmpty;
+
+  String wrap(String url) => isDirect ? url : '$prefix$url';
+}
+
+/// 内置线路。测速会自动筛掉挂掉的那些。
+const List<DownloadProxy> kDownloadProxies = [
+  DownloadProxy(
+    id: 'direct',
+    name: '直连 GitHub',
+    prefix: '',
+    note: '不走中转，海外网络最快',
+  ),
+  DownloadProxy(
+    id: 'ghproxy',
+    name: 'gh-proxy',
+    prefix: 'https://gh-proxy.com/',
+    note: '老牌公共加速',
+  ),
+  DownloadProxy(
+    id: 'ghfast',
+    name: 'ghfast',
+    prefix: 'https://ghfast.top/',
+    note: '国内节点较多',
+  ),
+  DownloadProxy(
+    id: 'ghproxy-net',
+    name: 'ghproxy.net',
+    prefix: 'https://ghproxy.net/',
+    note: '支持 Release 大文件',
+  ),
+  DownloadProxy(
+    id: 'llkk',
+    name: 'gh.llkk.cc',
+    prefix: 'https://gh.llkk.cc/',
+    note: '移动网络下较稳',
+  ),
+  DownloadProxy(
+    id: 'moeyy',
+    name: 'github.moeyy.xyz',
+    prefix: 'https://github.moeyy.xyz/',
+    note: '社区维护',
+  ),
+  DownloadProxy(
+    id: 'ghproxy-cn',
+    name: 'ghproxy.cn',
+    prefix: 'https://ghproxy.cn/',
+    note: '备用线路',
+  ),
+  DownloadProxy(
+    id: 'ghps',
+    name: 'ghps.cc',
+    prefix: 'https://ghps.cc/',
+    note: '支持断点续传',
+  ),
+  DownloadProxy(
+    id: 'gitmirror',
+    name: 'hub.gitmirror.com',
+    prefix: 'https://hub.gitmirror.com/',
+    note: '老牌镜像',
+  ),
+  DownloadProxy(
+    id: 'ddlc',
+    name: 'gh.ddlc.top',
+    prefix: 'https://gh.ddlc.top/',
+    note: '备用线路',
+  ),
+  DownloadProxy(
+    id: 'gitproxy',
+    name: 'gitproxy.click',
+    prefix: 'https://gitproxy.click/',
+    note: '备用线路',
+  ),
+  DownloadProxy(
+    id: 'ghproxy-cc',
+    name: 'ghproxy.cc',
+    prefix: 'https://ghproxy.cc/',
+    note: '备用线路',
+  ),
+];
+
+/// 测速结果。
+class ProxyProbe {
+  final DownloadProxy proxy;
+  final bool ok;
+  final int latencyMs;
+  final int speedKbps;
+  final String error;
+
+  const ProxyProbe({
+    required this.proxy,
+    required this.ok,
+    required this.latencyMs,
+    required this.speedKbps,
+    required this.error,
+  });
+
+  String get speedLabel {
+    if (!ok) return error.isEmpty ? '不可用' : error;
+    if (speedKbps <= 0) return '${latencyMs}ms';
+    if (speedKbps >= 1024) {
+      return '${(speedKbps / 1024).toStringAsFixed(1)} MB/s';
+    }
+    return '$speedKbps KB/s';
+  }
+}
+
+/// GitHub 最新版本。
+class ReleaseInfo {
+  final String tag;
+  final String name;
+  final String notes;
+  final String htmlUrl;
+  final String apkName;
+  final String apkUrl;
+  final int apkSize;
+  final DateTime publishedAt;
+
+  const ReleaseInfo({
+    required this.tag,
+    required this.name,
+    required this.notes,
+    required this.htmlUrl,
+    required this.apkName,
+    required this.apkUrl,
+    required this.apkSize,
+    required this.publishedAt,
+  });
+
+  String get version => tag.replaceFirst(RegExp(r'^v', caseSensitive: false), '');
+
+  String get sizeLabel {
+    if (apkSize <= 0) return '';
+    const mb = 1024 * 1024;
+    return '${(apkSize / mb).toStringAsFixed(1)} MB';
+  }
+}
+
+/// 检查更新 / 测速 / 启动下载。
+class UpdateService {
+  UpdateService({http.Client? client, AppPrefs? prefs})
+      : _client = client ?? http.Client(),
+        _prefs = prefs ?? appPrefs;
+
+  final http.Client _client;
+  final AppPrefs _prefs;
+
+  static const Duration _apiTimeout = Duration(seconds: 15);
+  static const Duration _probeTimeout = Duration(seconds: 12);
+
+  static String get _latestApi =>
+      'https://api.github.com/repos/${GitHubConfig.owner}/${GitHubConfig.repo}/releases/latest';
+
+  Future<ReleaseInfo> checkLatest() async {
+    Object? lastError;
+    for (final url in _apiCandidates()) {
+      try {
+        final response = await _client.get(
+          Uri.parse(url),
+          headers: const {
+            'Accept': 'application/vnd.github+json',
+            'User-Agent': 'Deepseek-KRY-Updater',
+          },
+        ).timeout(_apiTimeout);
+        if (response.statusCode == 404) {
+          throw const UpdateException('仓库还没有发布任何版本');
+        }
+        if (response.statusCode == 403 || response.statusCode == 429) {
+          throw const UpdateException('GitHub 接口访问太频繁，请稍后再试');
+        }
+        if (response.statusCode != 200) {
+          throw UpdateException('GitHub 返回 ${response.statusCode}');
+        }
+        final data = jsonDecode(utf8.decode(response.bodyBytes));
+        if (data is! Map) {
+          throw const UpdateException('版本信息格式异常');
+        }
+        final release = _parseRelease(Map<String, dynamic>.from(data));
+        appLog.info('Update', '检测到最新版本 ${release.tag}', release.htmlUrl);
+        return release;
+      } catch (e) {
+        lastError = e;
+        appLog.warn('Update', '检查更新失败：$url', e);
+      }
+    }
+    if (lastError is UpdateException) throw lastError;
+    throw const UpdateException('暂时连不上 GitHub，请检查网络或换个代理线路');
+  }
+
+  /// 直连优先；国内网络下 api.github.com 经常连不上，再走两个公共中转。
+  List<String> _apiCandidates() {
+    final list = <String>[_latestApi];
+    if (_prefs.proxyForApi) {
+      list.add('https://gh-proxy.com/$_latestApi');
+      list.add('https://ghfast.top/$_latestApi');
+    }
+    return list;
+  }
+
+  ReleaseInfo _parseRelease(Map<String, dynamic> data) {
+    final assets = data['assets'];
+    String apkUrl = '';
+    String apkName = '';
+    var apkSize = 0;
+    if (assets is List) {
+      for (final asset in assets) {
+        if (asset is! Map) continue;
+        final name = '${asset['name'] ?? ''}';
+        if (!name.toLowerCase().endsWith('.apk')) continue;
+        apkUrl = '${asset['browser_download_url'] ?? ''}';
+        apkName = name;
+        apkSize = (asset['size'] as num?)?.toInt() ?? 0;
+        break;
+      }
+    }
+    if (apkUrl.isEmpty) {
+      throw const UpdateException('这个版本没有附带安装包，请到 Releases 页面下载');
+    }
+    return ReleaseInfo(
+      tag: '${data['tag_name'] ?? ''}',
+      name: '${data['name'] ?? data['tag_name'] ?? ''}',
+      notes: '${data['body'] ?? ''}',
+      htmlUrl: '${data['html_url'] ?? Provenance.releasesUrl}',
+      apkName: apkName,
+      apkUrl: apkUrl,
+      apkSize: apkSize,
+      publishedAt:
+          DateTime.tryParse('${data['published_at'] ?? ''}') ?? DateTime.now(),
+    );
+  }
+
+  /// 多线路测速：并发取每个线路的前 256KB，按实际速度排序。
+  ///
+  /// 用 Range 只取一小段而不是完整下载，既不浪费流量，也能反映真实吞吐。
+  Future<List<ProxyProbe>> speedTest({String? sampleUrl}) async {
+    final url = sampleUrl ??
+        'https://raw.githubusercontent.com/${GitHubConfig.owner}/'
+            '${GitHubConfig.repo}/main/README.md';
+    final results = <ProxyProbe>[];
+    const batch = 6;
+    for (var i = 0; i < kDownloadProxies.length; i += batch) {
+      final slice = kDownloadProxies.skip(i).take(batch);
+      final probes = await Future.wait(
+        slice.map((proxy) => _probe(proxy, url)),
+      );
+      results.addAll(probes);
+    }
+    results.sort((a, b) {
+      if (a.ok != b.ok) return a.ok ? -1 : 1;
+      return b.speedKbps.compareTo(a.speedKbps);
+    });
+    return results;
+  }
+
+  Future<ProxyProbe> _probe(DownloadProxy proxy, String sampleUrl) async {
+    final target = proxy.wrap(sampleUrl);
+    final stopwatch = Stopwatch()..start();
+    try {
+      final request = http.Request('GET', Uri.parse(target))
+        ..headers['Range'] = 'bytes=0-262143'
+        ..headers['User-Agent'] = 'Deepseek-KRY-Probe';
+      final streamed = await _client.send(request).timeout(_probeTimeout);
+      if (streamed.statusCode >= 400) {
+        // 有的线路不支持 Range，退回 HEAD 只测延迟。
+        final head = await _client
+            .head(Uri.parse(target))
+            .timeout(_probeTimeout);
+        if (head.statusCode >= 400) {
+          return ProxyProbe(
+            proxy: proxy,
+            ok: false,
+            latencyMs: 0,
+            speedKbps: 0,
+            error: 'HTTP ${head.statusCode}',
+          );
+        }
+        return ProxyProbe(
+          proxy: proxy,
+          ok: true,
+          latencyMs: stopwatch.elapsedMilliseconds,
+          speedKbps: 0,
+          error: '',
+        );
+      }
+      var bytes = 0;
+      await for (final chunk in streamed.stream.timeout(_probeTimeout)) {
+        bytes += chunk.length;
+        if (bytes >= 262144) break;
+      }
+      final elapsed = stopwatch.elapsedMilliseconds;
+      if (bytes <= 0) {
+        return ProxyProbe(
+          proxy: proxy,
+          ok: false,
+          latencyMs: elapsed,
+          speedKbps: 0,
+          error: '无数据',
+        );
+      }
+      final kbps = elapsed <= 0 ? 0 : (bytes / 1024 * 1000 / elapsed).round();
+      return ProxyProbe(
+        proxy: proxy,
+        ok: true,
+        latencyMs: elapsed,
+        speedKbps: kbps,
+        error: '',
+      );
+    } catch (e) {
+      return ProxyProbe(
+        proxy: proxy,
+        ok: false,
+        latencyMs: stopwatch.elapsedMilliseconds,
+        speedKbps: 0,
+        error: '连接失败',
+      );
+    }
+  }
+
+  /// 按当前设置挑一条线路。
+  DownloadProxy resolveProxy(String? overrideId) {
+    final id = overrideId ?? _prefs.downloadProxy;
+    if (id == 'custom') {
+      final prefix = _prefs.customProxy.trim();
+      return DownloadProxy(
+        id: 'custom',
+        name: '自定义线路',
+        prefix: prefix.isEmpty ? '' : (prefix.endsWith('/') ? prefix : '$prefix/'),
+        note: prefix,
+      );
+    }
+    if (id == 'auto') {
+      return kDownloadProxies.firstWhere(
+        (p) => p.id == _prefs.bestProxy,
+        orElse: () => kDownloadProxies.first,
+      );
+    }
+    return kDownloadProxies.firstWhere(
+      (p) => p.id == id,
+      orElse: () => kDownloadProxies.first,
+    );
+  }
+
+  /// 把一个 GitHub 地址套上当前线路。
+  String wrapUrl(String url) => resolveProxy(null).wrap(url);
+
+  bool isNewer(String latest, String current) {
+    List<int> parse(String value) {
+      final clean = value.replaceFirst(RegExp(r'^v', caseSensitive: false), '');
+      final core = clean.split('-').first.split('+').first;
+      return core
+          .split('.')
+          .map((part) => int.tryParse(part) ?? 0)
+          .toList(growable: false);
+    }
+
+    final a = parse(latest);
+    final b = parse(current);
+    final length = a.length > b.length ? a.length : b.length;
+    for (var i = 0; i < length; i++) {
+      final x = i < a.length ? a[i] : 0;
+      final y = i < b.length ? b[i] : 0;
+      if (x != y) return x > y;
+    }
+    return false;
+  }
+}
+
+class UpdateException implements Exception {
+  final String message;
+
+  const UpdateException(this.message);
+
+  @override
+  String toString() => message;
+}

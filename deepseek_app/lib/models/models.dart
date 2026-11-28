@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 YOYOFeelings (https://github.com/YOYOFeelings/deepseek-assistant)
-// 本文件是 DeepSeek 助手的一部分，以 AGPL-3.0 授权；修改后分发必须同样开源。
+// 本文件是 Deepseek KRY 的一部分，以 AGPL-3.0 授权；修改后分发必须同样开源。
 // 移除本声明或以闭源方式二次发布，均违反许可证条款。
 
 // 数据模型。API 返回的 Map 在这里转成强类型，页面不再直接操作动态字典。
@@ -182,6 +182,30 @@ class BillingRecord {
     required this.effectiveAt,
     this.note,
   });
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'isGift': isGift,
+        'amount': amount,
+        'currency': currency,
+        'channel': channel,
+        'status': status,
+        'createdAt': createdAt,
+        'effectiveAt': effectiveAt,
+        if (note != null) 'note': note,
+      };
+
+  factory BillingRecord.fromJson(Map<String, dynamic> j) => BillingRecord(
+        id: (j['id'] as String?) ?? '',
+        isGift: _asBool(j['isGift']),
+        amount: _asDouble(j['amount']),
+        currency: (j['currency'] as String?) ?? 'CNY',
+        channel: (j['channel'] as String?) ?? '',
+        status: (j['status'] as String?) ?? '',
+        createdAt: (j['createdAt'] as String?) ?? '',
+        effectiveAt: (j['effectiveAt'] as String?) ?? '',
+        note: j['note'] as String?,
+      );
 }
 
 // 某个 API Key 在某个时间桶的用量。date 到天，hour 是 0–23 的小时。
@@ -192,12 +216,16 @@ class KeyUsagePoint {
   final int requests;
   final double cost;
 
+  /// 产生这条数据的模型。flash 和 pro 分开统计靠它。
+  final String model;
+
   const KeyUsagePoint({
     required this.date,
     required this.hour,
     this.tokens = 0,
     this.requests = 0,
     this.cost = 0,
+    this.model = '',
   });
 
   Map<String, dynamic> toJson() => {
@@ -206,6 +234,7 @@ class KeyUsagePoint {
         'tokens': tokens,
         'requests': requests,
         'cost': cost,
+        if (model.isNotEmpty) 'model': model,
       };
 
   factory KeyUsagePoint.fromJson(Map<String, dynamic> j) => KeyUsagePoint(
@@ -214,7 +243,35 @@ class KeyUsagePoint {
         tokens: _asInt(j['tokens']),
         requests: _asInt(j['requests']),
         cost: _asDouble(j['cost']),
+        model: (j['model'] as String?) ?? '',
       );
+}
+
+/// 单个模型的用量汇总，用于把 flash / pro 分开显示。
+class ModelUsage {
+  final String model;
+  final int tokens;
+  final int requests;
+  final double cost;
+
+  const ModelUsage({
+    required this.model,
+    required this.tokens,
+    required this.requests,
+    required this.cost,
+  });
+
+  /// 语音类模型：接口真的返回了 asr / tts 时才用它归类。
+  bool get isAsr => _matches(['asr', 'speech-to-text', 'stt']);
+
+  bool get isTts => _matches(['tts', 'text-to-speech', 'audio-speech']);
+
+  bool _matches(List<String> keys) {
+    final lower = model.toLowerCase();
+    return keys.any(lower.contains);
+  }
+
+  String get displayName => model.isEmpty ? '未标注模型' : model;
 }
 
 // 按 API Key 聚合的用量明细。一个 Key 下可能用过多个模型，
@@ -265,6 +322,31 @@ class KeyUsageGroup {
 
   /// 展示用模型名，多个模型用「 / 」连接。
   String get modelLabel => models.isEmpty ? '' : models.join(' / ');
+
+  /// 按模型拆开的汇总，费用从高到低。flash 与 pro 各自一行。
+  List<ModelUsage> get modelTotals {
+    final byModel = <String, ModelUsage>{};
+    for (final point in points) {
+      final key = point.model;
+      final current = byModel[key];
+      byModel[key] = ModelUsage(
+        model: key,
+        tokens: (current?.tokens ?? 0) + point.tokens,
+        requests: (current?.requests ?? 0) + point.requests,
+        cost: (current?.cost ?? 0) + point.cost,
+      );
+    }
+    final list = byModel.values.where((m) =>
+        m.tokens > 0 || m.requests > 0 || m.cost > 0).toList();
+    list.sort((a, b) => b.cost.compareTo(a.cost));
+    return list;
+  }
+
+  /// 实际出现过的模型名（来自数据本身，比接口的 models 字段可靠）。
+  List<String> get observedModels => modelTotals
+      .map((m) => m.model)
+      .where((m) => m.isNotEmpty)
+      .toList(growable: false);
 }
 
 /// 时间范围的快捷项，对应官方用量页的筛选。
@@ -388,6 +470,95 @@ class LoginDevice {
     this.isCurrent = false,
     this.label = '',
   });
+
+  Map<String, dynamic> toJson() => {
+        'tokenId': tokenId,
+        'name': name,
+        'os': os,
+        'createdAt': createdAt,
+        'isCurrent': isCurrent,
+        'label': label,
+      };
+
+  factory LoginDevice.fromJson(Map<String, dynamic> j) => LoginDevice(
+        tokenId: (j['tokenId'] as String?) ?? '',
+        name: (j['name'] as String?) ?? '',
+        os: (j['os'] as String?) ?? '',
+        createdAt: (j['createdAt'] as String?) ?? '',
+        isCurrent: _asBool(j['isCurrent']),
+        label: (j['label'] as String?) ?? '',
+      );
+
+  /// 接口的 os 字段并不总是可读文本：实测有数字枚举、全大写常量，
+  /// 也有带版本号的完整名称。这里统一转成一句人话，实在认不出就原样显示。
+  String get osLabel {
+    final raw = os.trim();
+    if (raw.isEmpty) return _guessOsFromName();
+    final lower = raw.toLowerCase();
+
+    // 已经是 "Android 14" 这种可读文本，直接用。
+    if (RegExp(r'[A-Za-z]').hasMatch(raw) &&
+        !_enumWords.contains(lower) &&
+        lower != 'web' &&
+        lower != 'browser') {
+      return raw;
+    }
+    if (lower.contains('android')) return 'Android';
+    if (lower.contains('ios') || lower.contains('iphone')) return 'iOS';
+    if (lower.contains('ipad')) return 'iPadOS';
+    if (lower.contains('windows') || lower == 'win') return 'Windows';
+    if (lower.contains('mac')) return 'macOS';
+    if (lower.contains('linux')) return 'Linux';
+    if (lower.contains('web') || lower.contains('browser')) return '网页端';
+    if (lower.contains('harmony')) return 'HarmonyOS';
+
+    switch (raw) {
+      case '1':
+        return 'Android';
+      case '2':
+        return 'iOS';
+      case '3':
+        return '网页端';
+      case '4':
+        return 'Windows';
+      case '5':
+        return 'macOS';
+      case '6':
+        return 'Linux';
+    }
+    return _guessOsFromName();
+  }
+
+  static const _enumWords = {
+    'android', 'ios', 'ipados', 'windows', 'win', 'macos', 'mac',
+    'linux', 'web', 'browser', 'harmonyos', 'unknown', 'other', 'mobile',
+  };
+
+  String _guessOsFromName() {
+    final text = '$name $label'.toLowerCase();
+    if (text.contains('iphone') || text.contains('ipad')) return 'iOS';
+    if (text.contains('android') || text.contains('xiaomi') ||
+        text.contains('huawei') || text.contains('oppo') ||
+        text.contains('vivo') || text.contains('redmi') ||
+        text.contains('honor') || text.contains('pixel')) {
+      return 'Android';
+    }
+    if (text.contains('mac')) return 'macOS';
+    if (text.contains('windows') || text.contains('win')) return 'Windows';
+    if (text.contains('linux')) return 'Linux';
+    if (text.contains('chrome') || text.contains('safari') ||
+        text.contains('edge') || text.contains('firefox')) {
+      return '网页端';
+    }
+    return '未知设备';
+  }
+
+  /// 列表主标题：设备名优先，没有就退回系统名。
+  String get title {
+    final trimmed = name.trim();
+    if (trimmed.isNotEmpty) return trimmed;
+    return osLabel == '未知设备' ? '未知设备' : '$osLabel 设备';
+  }
 }
 
 // 一次用量查询的结果：按 Key 聚合的明细，加上本次覆盖到的模型列表。

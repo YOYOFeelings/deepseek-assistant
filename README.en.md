@@ -1,4 +1,4 @@
-# DeepSeek Assistant (Unofficial)
+# Deepseek KRY (Unofficial)
 
 [![License: AGPL v3](https://img.shields.io/badge/license-AGPL--3.0-blue.svg)](LICENSE)
 [![Status: updated occasionally](https://img.shields.io/badge/status-updated%20occasionally-orange.svg)](#license)
@@ -13,7 +13,9 @@ English | [简体中文](README.md) | [Contributing](CONTRIBUTING.md)
 >
 > Issues and pull requests are welcome, and forking is always fine. Every published build stays in Releases permanently; older versions are never removed.
 
-An Android client built with Flutter and Material Design 3 for viewing **real** account data on the DeepSeek open platform: balance, usage trends, API keys, and top-up history.
+An Android client built with Flutter and Material Design 3 for viewing **real** account data on the DeepSeek open platform: balance, usage, API keys, and top-up history.
+
+App name **Deepseek KRY**, package `io.github.deepseek.kry`. The new package id means it installs alongside older builds instead of overwriting them.
 
 > This is an unofficial third-party client, not affiliated with DeepSeek. It talks to the internal endpoints used by the platform.deepseek.com web console, not the public API. Use it for personal learning only and follow DeepSeek's terms of service.
 
@@ -25,16 +27,19 @@ It is debug-signed, so you need to allow installation from unknown sources. Supp
 
 ## Features
 
-- **Overview**: balance card, granted / consumed totals; usage filtered by a preset range or a custom start/end date, and by a single API key; every model a key used is listed, and chart bars can be tapped for the exact value
+- **Overview**: balance card, granted / consumed totals; usage filtered by a preset range or a custom start/end date, and by a single API key; **each model gets its own row**, so flash and pro report tokens, requests and cost separately; chart touch targets are enlarged so a tap anywhere in a column shows the value
+- **ASR / TTS usage**: grouped by model name; numbers appear only when the account actually used a speech model
 - **Top up**: preset or custom amount (mutually exclusive), WeChat QR code / Alipay checkout
 - **API keys**: list, create and delete; the full key is shown only once
-- **Billing history**: payments and granted credits merged into one timeline
-- **Profile**: avatar, account info, real-name status, login device management, built-in terms and privacy policy, sign out
-- **About page**: repository link, live star / fork counts, contributor wall (read from the public GitHub API), maintenance status and license summary
-- **Two ways to sign in**: web sign-in (auto-detected) and phone sign-in (native form + verification sheet)
-- **Local cache**: overview and API key data are encrypted and cached per account, so pages render instantly and refresh silently
-- **Skeleton loading**: placeholders match the real layout exactly, with no jump when data arrives
-- **Dark mode**: follows the system setting
+- **Billing history**: payments and granted credits merged into one timeline, **cached so the list shows immediately**
+- **Profile**: avatar, account info, real-name status, login device management, built-in terms and privacy policy, runtime logs, settings, sign out
+- **Three ways to sign in**: SMS code (native input + small verification window), password, WeChat QR
+- **Login devices**: name, OS and sign-in time; revoke one or all; odd OS values are normalised into readable names
+- **Local cache**: overview, API keys, billing history, account info and devices are encrypted and cached per account, so pages no longer flash a skeleton every time
+- **Runtime logs**: empty responses, non-JSON responses and risk-control blocks are recorded and can be copied from Profile → Runtime logs
+- **Auto update**: checks GitHub Releases, ships 12 mirror routes, speed-tests them, resumes downloads, runs in the background with a notification, draws a wave progress bar and launches the system installer
+- **Session expiry**: any 401 clears local state and returns to the sign-in page
+- **Dark mode**: follows the system, with a manual switch in settings
 
 ## UI reference
 
@@ -62,25 +67,46 @@ It is debug-signed, so you need to allow installation from unknown sources. Supp
 
 ## Sign in
 
-### Web sign-in
+Three tabs, matching the three paths the official site actually offers.
 
-1. Choose **Web sign-in** and complete the login inside the embedded page.
-2. **No button to press.** The app checks the web credential every 1.5 seconds and enters automatically once it appears.
-3. If auto-detection fails, tap "Paste credential manually": sign in on a desktop browser, open DevTools, run `JSON.parse(localStorage.userToken).value`, and paste the result.
+### SMS code (default)
 
-### Phone sign-in
+1. Enter an 11-digit phone number.
+2. Tap **Get code** next to the field.
+3. A **small window** (not a full screen) opens the official human-verification page with the number pre-filled.
+4. Finish the slider, tap send, then tap **I've sent it** to close the window.
+5. Type the SMS code into the native field and sign in.
 
-1. Choose **Phone sign-in** and enter your 11-digit number.
-2. Tap **Get code**. A bottom sheet with the embedded web page opens.
-3. Complete the human verification and enter the SMS code there. The sheet closes automatically once you are signed in.
+Human verification has to be done by a person. This app does not and will not bypass it.
 
-> Human verification must be completed by a real person. This app does not and will not bypass CAPTCHAs.
+### Password
+
+Phone number or email plus password, sent to `/auth-api/v0/users/login`. The official console now leads with SMS and WeChat, so password sign-in only works on accounts that still have it enabled; if it is not enabled you get a clear message instead of a fake success.
+
+### WeChat QR
+
+The tab loads the official QR code. Scan and confirm with WeChat; the app polls the web session and signs in automatically.
+
+### Fallback
+
+**Sign in with the full web page** opens the complete official page. **Paste a credential manually** accepts the value of `JSON.parse(localStorage.userToken).value` from a desktop browser.
 
 ## Account security and terms
 
 Profile → Login devices & security lists every session on the account: device name, OS and sign-in time, with the current phone tagged. Any other device has a Revoke action that invalidates its login; Sign out everywhere at the bottom drops all sessions including this phone.
 
 Terms & privacy holds three official documents: terms of use, privacy policy and the open platform agreement. The text was pulled from the official CDN, converted to plain text and bundled with the app, so it opens instantly, works offline and needs no browser. A link to the official page sits at the bottom if you want to check for updates.
+
+## Updates and download routes
+
+**Profile → Check for updates** reads the latest GitHub Release and compares versions. When there is a newer build, a card appears with:
+
+- **Route**: 12 built-in GitHub mirrors (gh-proxy, ghfast, ghproxy.net, gh.llkk.cc, moeyy and others). Pick one manually or tap **Auto speed test** — it fetches the first 256KB of each route concurrently and sorts them by real throughput
+- **Download**: handed to Android DownloadManager, so it continues in the background and shows progress in the notification shade
+- **Progress**: a wave progress bar with real byte counts (done / total / live speed), not an estimate
+- **Install**: the system installer is launched when you tap Install; if the "install unknown apps" permission is missing, the app opens the right settings page
+
+A silent check runs at startup and can be turned off in settings.
 
 ## Build
 
@@ -158,7 +184,7 @@ Copyright (C) 2026 **YOYOFeelings**. Released under AGPL-3.0; see [LICENSE](LICE
 [GNU Affero General Public License v3.0](LICENSE) (AGPL-3.0)
 
 ```
-Copyright (C) 2026 DeepSeek Assistant contributors
+Copyright (C) 2026 YOYOFeelings
 ```
 
 This is an OSI-approved open source license. Read the obligations below before you use it.

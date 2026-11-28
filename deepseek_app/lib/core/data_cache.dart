@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 YOYOFeelings (https://github.com/YOYOFeelings/deepseek-assistant)
-// 本文件是 DeepSeek 助手的一部分，以 AGPL-3.0 授权；修改后分发必须同样开源。
+// 本文件是 Deepseek KRY 的一部分，以 AGPL-3.0 授权；修改后分发必须同样开源。
 // 移除本声明或以闭源方式二次发布，均违反许可证条款。
 
 import 'dart:convert';
@@ -82,13 +82,24 @@ class DataCache {
 
   static const _keyOverview = 'cache_overview_v1';
   static const _keyApiKeys = 'cache_api_keys_v1';
+  static const _keyBilling = 'cache_billing_v1';
+  static const _keyDevices = 'cache_devices_v1';
+  static const _keyProfile = 'cache_profile_v1';
 
   String? _account;
   OverviewSnapshot? _overview;
   List<ApiKeyInfo>? _apiKeys;
+  List<BillingRecord>? _billing;
+  List<LoginDevice>? _devices;
+  UserProfile? _profile;
 
   OverviewSnapshot? get overview => _overview;
   List<ApiKeyInfo>? get apiKeys => _apiKeys;
+  List<BillingRecord>? get billing => _billing;
+  List<LoginDevice>? get devices => _devices;
+
+  /// 账号信息优先用独立缓存，没有就退回概览快照里的那份。
+  UserProfile? get profile => _profile ?? _overview?.profile;
 
   /// 用 token 尾号区分账号，换账号后缓存自动失效。
   Future<String> _currentAccount() async {
@@ -115,6 +126,32 @@ class DataCache {
               .map((k) => ApiKeyInfo.fromJson(Map<String, dynamic>.from(k)))
               .toList() ??
           [];
+    }
+
+    final billingMap = await _readMap(_keyBilling);
+    if (billingMap != null && billingMap['account'] == _account) {
+      _billing = (billingMap['data'] as List?)
+              ?.whereType<Map>()
+              .map((r) => BillingRecord.fromJson(Map<String, dynamic>.from(r)))
+              .toList() ??
+          [];
+    }
+
+    final devicesMap = await _readMap(_keyDevices);
+    if (devicesMap != null && devicesMap['account'] == _account) {
+      _devices = (devicesMap['data'] as List?)
+              ?.whereType<Map>()
+              .map((d) => LoginDevice.fromJson(Map<String, dynamic>.from(d)))
+              .toList() ??
+          [];
+    }
+
+    final profileMap = await _readMap(_keyProfile);
+    if (profileMap != null && profileMap['account'] == _account) {
+      final data = profileMap['data'];
+      if (data is Map) {
+        _profile = UserProfile.fromJson(Map<String, dynamic>.from(data));
+      }
     }
   }
 
@@ -158,9 +195,34 @@ class DataCache {
       savedAt: DateTime.now(),
     );
     _overview = snapshot;
+    _profile = profile;
     await _write(_keyOverview, {
       'account': await _currentAccount(),
       'data': snapshot.toJson(),
+    });
+  }
+
+  Future<void> saveBilling(List<BillingRecord> records) async {
+    _billing = List<BillingRecord>.from(records);
+    await _write(_keyBilling, {
+      'account': await _currentAccount(),
+      'data': records.map((r) => r.toJson()).toList(),
+    });
+  }
+
+  Future<void> saveDevices(List<LoginDevice> devices) async {
+    _devices = List<LoginDevice>.from(devices);
+    await _write(_keyDevices, {
+      'account': await _currentAccount(),
+      'data': devices.map((d) => d.toJson()).toList(),
+    });
+  }
+
+  Future<void> saveProfile(UserProfile profile) async {
+    _profile = profile;
+    await _write(_keyProfile, {
+      'account': await _currentAccount(),
+      'data': profile.toJson(),
     });
   }
 
@@ -184,9 +246,15 @@ class DataCache {
   Future<void> clear() async {
     _overview = null;
     _apiKeys = null;
+    _billing = null;
+    _devices = null;
+    _profile = null;
     await Future.wait([
       _storage.delete(key: _keyOverview),
       _storage.delete(key: _keyApiKeys),
+      _storage.delete(key: _keyBilling),
+      _storage.delete(key: _keyDevices),
+      _storage.delete(key: _keyProfile),
     ]);
   }
 }

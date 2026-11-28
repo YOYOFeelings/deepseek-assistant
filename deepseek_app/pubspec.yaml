@@ -4,9 +4,9 @@
 # 移除本声明或以闭源方式二次发布，均违反许可证条款。
 
 name: deepseek_app
-description: "DeepSeek 安卓客户端，Material Design 3 风格"
+description: "Deepseek KRY — DeepSeek 安卓客户端，Material Design 3 风格"
 publish_to: "none"
-version: 1.2.0+7
+version: 2.0.0+8
 
 environment:
   sdk: ">=3.0.0 <4.0.0"

@@ -1,15 +1,20 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 YOYOFeelings (https://github.com/YOYOFeelings/deepseek-assistant)
-// 本文件是 DeepSeek 助手的一部分，以 AGPL-3.0 授权；修改后分发必须同样开源。
+// 本文件是 Deepseek KRY 的一部分，以 AGPL-3.0 授权；修改后分发必须同样开源。
 // 移除本声明或以闭源方式二次发布，均违反许可证条款。
+
+import 'dart:async';
 
 import 'package:flutter/material.dart';
 
+import '../core/app_prefs.dart';
+import '../core/app_log.dart';
 import '../pages/api_keys_page.dart';
 import '../pages/overview_page.dart';
 import '../pages/profile_page.dart';
 import '../pages/recharge_page.dart';
 import '../pages/recharge_records_page.dart';
+import 'update_dialog.dart';
 
 /// 主页壳，承载底部导航与各功能页。
 ///
@@ -29,6 +34,8 @@ class _HomeShellState extends State<HomeShell> {
   late final PageController _pageController;
   late final List<Widget> _pages;
 
+  Timer? _updateTimer;
+
   @override
   void initState() {
     super.initState();
@@ -40,10 +47,20 @@ class _HomeShellState extends State<HomeShell> {
       const RechargeRecordsPage(),
       ProfilePage(onLogout: widget.onLogout),
     ];
+
+    // 启动后延迟几秒再查更新：先让首页数据加载完，别一进来就抢带宽。
+    if (appPrefs.autoCheckUpdate) {
+      _updateTimer = Timer(const Duration(seconds: 3), () {
+        if (!mounted) return;
+        appLog.info('Update', '启动自动检查更新');
+        checkForUpdate(context);
+      });
+    }
   }
 
   @override
   void dispose() {
+    _updateTimer?.cancel();
     _pageController.dispose();
     super.dispose();
   }

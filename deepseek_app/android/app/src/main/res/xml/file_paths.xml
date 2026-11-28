@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 只暴露下载目录，安装器能读到 APK 即可，不开放其它路径。 -->
+<paths>
+    <external-files-path name="downloads" path="Download/" />
+    <files-path name="internal" path="." />
+</paths>

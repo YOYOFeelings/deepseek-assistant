@@ -1,0 +1,554 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 YOYOFeelings (https://github.com/YOYOFeelings/deepseek-assistant)
+// 本文件是 Deepseek KRY 的一部分，以 AGPL-3.0 授权；修改后分发必须同样开源。
+// 移除本声明或以闭源方式二次发布，均违反许可证条款。
+
+import 'dart:async';
+import 'dart:math' as math;
+
+import 'package:flutter/material.dart';
+
+import '../core/app_colors.dart';
+import '../core/app_log.dart';
+import '../core/app_prefs.dart';
+import '../core/native_bridge.dart';
+import '../core/provenance.dart';
+import '../core/service_locator.dart';
+import '../core/update_service.dart';
+import 'md3_select.dart';
+
+/// 检查更新入口。手动检查时，没有新版本也会给一句明确反馈。
+Future<void> checkForUpdate(BuildContext context, {bool manual = false}) async {
+  final messenger = ScaffoldMessenger.of(context);
+  if (manual) {
+    messenger.showSnackBar(
+      const SnackBar(content: Text('正在检查新版本…')),
+    );
+  }
+  try {
+    final info = await updateService.checkLatest();
+    if (!updateService.isNewer(info.version, Provenance.appVersion)) {
+      if (manual) {
+        messenger.showSnackBar(
+          SnackBar(content: Text('已是最新版本 ${Provenance.appVersion}')),
+        );
+      }
+      return;
+    }
+    if (!context.mounted) return;
+    await showDialog<void>(
+      context: context,
+      barrierDismissible: !manual,
+      builder: (_) => UpdateDialog(info: info),
+    );
+  } on UpdateException catch (e) {
+    appLog.warn('Update', '检查更新失败：${e.message}');
+    if (manual) {
+      messenger.showSnackBar(SnackBar(content: Text(e.message)));
+    }
+  } catch (e) {
+    appLog.error('Update', '检查更新异常', e);
+    if (manual) {
+      messenger.showSnackBar(SnackBar(content: Text('检查更新失败：$e')));
+    }
+  }
+}
+
+/// 更新弹窗：版本说明、线路测速、真实进度下载、安装。
+class UpdateDialog extends StatefulWidget {
+  final ReleaseInfo info;
+
+  const UpdateDialog({super.key, required this.info});
+
+  @override
+  State<UpdateDialog> createState() => _UpdateDialogState();
+}
+
+class _UpdateDialogState extends State<UpdateDialog> {
+  late String _proxyId = appPrefs.downloadProxy;
+
+  bool _probing = false;
+  List<ProxyProbe> _probes = const [];
+
+  bool _downloading = false;
+  int? _downloadId;
+  DownloadStatus? _status;
+  Timer? _pollTimer;
+  int _lastBytes = 0;
+  int _speedBps = 0;
+  DateTime _lastTick = DateTime.now();
+
+  String? _error;
+  bool _downloaded = false;
+  String _localPath = '';
+
+  @override
+  void dispose() {
+    _pollTimer?.cancel();
+    super.dispose();
+  }
+
+  String get _fileName => 'DeepseekKRY-${widget.info.version}.apk';
+
+  Future<void> _probe() async {
+    setState(() {
+      _probing = true;
+      _error = null;
+    });
+    try {
+      final results =
+          await updateService.speedTest(sampleUrl: widget.info.apkUrl);
+      if (!mounted) return;
+      setState(() => _probes = results.take(5).toList());
+      final best = results.where((r) => r.ok).toList();
+      if (best.isNotEmpty) {
+        appPrefs.bestProxy = best.first.proxy.id;
+        await appPrefs.save();
+        appLog.info('Update', '测速最快线路：${best.first.proxy.name}');
+      }
+    } catch (e) {
+      if (mounted) setState(() => _error = '测速失败：$e');
+    } finally {
+      if (mounted) setState(() => _probing = false);
+    }
+  }
+
+  Future<void> _startDownload() async {
+    final proxy = updateService.resolveProxy(_proxyId);
+    final url = proxy.wrap(widget.info.apkUrl);
+    setState(() {
+      _downloading = true;
+      _error = null;
+      _status = null;
+      _downloaded = false;
+      _speedBps = 0;
+      _lastBytes = 0;
+      _lastTick = DateTime.now();
+    });
+    final id = await NativeBridge.startDownload(
+      url: url,
+      fileName: _fileName,
+      title: 'Deepseek KRY ${widget.info.version}',
+    );
+    if (!mounted) return;
+    if (id == null) {
+      setState(() {
+        _downloading = false;
+        _error = '无法启动下载，换个线路再试';
+      });
+      return;
+    }
+    _downloadId = id;
+    _pollTimer?.cancel();
+    _pollTimer = Timer.periodic(
+      const Duration(milliseconds: 700),
+      (_) => _poll(id),
+    );
+  }
+
+  Future<void> _poll(int id) async {
+    final status = await NativeBridge.downloadStatus(id);
+    if (!mounted) return;
+    if (status == null) return;
+
+    final now = DateTime.now();
+    final seconds = now.difference(_lastTick).inMilliseconds / 1000;
+    if (seconds > 0 && status.downloadedBytes >= _lastBytes) {
+      final delta = status.downloadedBytes - _lastBytes;
+      _speedBps = (delta / seconds).round();
+    }
+    _lastBytes = status.downloadedBytes;
+    _lastTick = now;
+
+    setState(() => _status = status);
+
+    if (status.isDone) {
+      _pollTimer?.cancel();
+      var path = status.localPath;
+      if (!path.endsWith('.apk')) {
+        path = '${path.isEmpty ? '' : '$path/'}$_fileName';
+      }
+      setState(() {
+        _downloading = false;
+        _downloaded = true;
+        _localPath = path;
+      });
+      appLog.info('Update', '下载完成', path);
+    } else if (status.isFailed) {
+      _pollTimer?.cancel();
+      setState(() {
+        _downloading = false;
+        _error = status.reason.isEmpty ? '下载失败，换个线路再试' : status.reason;
+      });
+    }
+  }
+
+  Future<void> _install() async {
+    final ok = await NativeBridge.installApk(_localPath);
+    if (!mounted) return;
+    if (!ok) {
+      setState(() => _error = '没能唤起安装：可能没给安装权限，也可能安装包路径异常。'
+          '已尝试打开授权页，允许后回来再点一次');
+    }
+  }
+
+  Future<void> _cancel() async {
+    final id = _downloadId;
+    _pollTimer?.cancel();
+    if (id != null) await NativeBridge.cancelDownload(id);
+    if (!mounted) return;
+    setState(() {
+      _downloading = false;
+      _status = null;
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final info = widget.info;
+    final scheme = Theme.of(context).colorScheme;
+    return AlertDialog(
+      titlePadding: const EdgeInsets.fromLTRB(20, 18, 12, 0),
+      title: Row(
+        children: [
+          Icon(Icons.system_update, color: scheme.primary, size: 22),
+          const SizedBox(width: 8),
+          Expanded(child: Text('发现新版本 ${info.version}')),
+        ],
+      ),
+      contentPadding: const EdgeInsets.fromLTRB(20, 10, 20, 0),
+      content: SizedBox(
+        width: 360,
+        child: SingleChildScrollView(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                '当前 ${Provenance.appVersion}'
+                '${info.sizeLabel.isEmpty ? '' : ' · ${info.sizeLabel}'}',
+                style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
+              ),
+              const SizedBox(height: 10),
+              Container(
+                constraints: const BoxConstraints(maxHeight: 150),
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: scheme.surfaceContainerHighest,
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: SingleChildScrollView(
+                  child: Text(
+                    info.notes.trim().isEmpty ? '这个版本没有写更新说明。' : info.notes,
+                    style: const TextStyle(fontSize: 12, height: 1.55),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 14),
+              Row(
+                children: [
+                  const Expanded(child: Text('下载线路',
+                      style: TextStyle(fontSize: 12.5))),
+                  TextButton.icon(
+                    onPressed: _probing ? null : _probe,
+                    icon: _probing
+                        ? const SizedBox(
+                            width: 12,
+                            height: 12,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Icon(Icons.speed, size: 16),
+                    label: Text(_probing ? '测速中…' : '自动测速'),
+                  ),
+                ],
+              ),
+              Md3Select<String>(
+                label: '下载线路',
+                value: _proxyId,
+                items: [
+                  const Md3SelectItem(value: 'auto', label: '自动（用上次最快的）'),
+                  for (final proxy in kDownloadProxies)
+                    Md3SelectItem(
+                      value: proxy.id,
+                      label: proxy.isDirect ? proxy.name : '${proxy.name} 加速',
+                    ),
+                  const Md3SelectItem(value: 'custom', label: '自定义线路'),
+                ],
+                onChanged: (value) {
+                  setState(() => _proxyId = value);
+                  appPrefs.downloadProxy = value;
+                  appPrefs.save();
+                },
+              ),
+              if (_probes.isNotEmpty) ...[
+                const SizedBox(height: 8),
+                for (final probe in _probes) _probeRow(probe, scheme),
+              ],
+              if (_downloading || _status != null) ...[
+                const SizedBox(height: 14),
+                _downloadPanel(scheme),
+              ],
+              if (_error != null) ...[
+                const SizedBox(height: 10),
+                Text(
+                  _error!,
+                  style: TextStyle(fontSize: 12, color: scheme.error),
+                ),
+              ],
+              const SizedBox(height: 8),
+            ],
+          ),
+        ),
+      ),
+      actions: [
+        if (_downloading)
+          TextButton(onPressed: _cancel, child: const Text('取消下载'))
+        else
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('稍后'),
+          ),
+        if (!_downloading)
+          FilledButton.icon(
+            onPressed: _downloaded ? _install : _startDownload,
+            icon: Icon(_downloaded ? Icons.install_mobile : Icons.download),
+            label: Text(_downloaded ? '安装' : '下载更新'),
+          ),
+      ],
+    );
+  }
+
+  Widget _probeRow(ProxyProbe probe, ColorScheme scheme) {
+    final color = probe.ok ? AppColors.chartPrimary : scheme.onSurfaceVariant;
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 3),
+      child: Row(
+        children: [
+          Icon(
+            probe.ok ? Icons.check_circle_outline : Icons.cancel_outlined,
+            size: 13,
+            color: color,
+          ),
+          const SizedBox(width: 6),
+          Expanded(
+            child: Text(
+              probe.proxy.name,
+              style: const TextStyle(fontSize: 11.5),
+            ),
+          ),
+          Text(
+            probe.speedLabel,
+            style: TextStyle(fontSize: 11, color: color),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _downloadPanel(ColorScheme scheme) {
+    final status = _status;
+    final fraction =
+        status == null ? 0.0 : status.fraction;
+    final downloaded = status?.downloadedBytes ?? 0;
+    final total = status?.totalBytes ?? widget.info.apkSize;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        WaveProgressBar(
+          fraction: fraction,
+          color: scheme.primary,
+          background: scheme.surfaceContainerHighest,
+        ),
+        const SizedBox(height: 8),
+        Row(
+          children: [
+            Text(
+              '${(fraction * 100).toStringAsFixed(1)}%',
+              style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+            ),
+            const Spacer(),
+            Text(
+              '${_size(downloaded)} / ${_size(total)}'
+              '${_speedBps > 0 ? ' · ${_size(_speedBps)}/s' : ''}',
+              style: TextStyle(fontSize: 11, color: scheme.onSurfaceVariant),
+            ),
+          ],
+        ),
+        if (_downloaded)
+          Padding(
+            padding: const EdgeInsets.only(top: 6),
+            child: Row(
+              children: [
+                Icon(Icons.check_circle,
+                    size: 13, color: scheme.primary),
+                const SizedBox(width: 4),
+                const Text('下载完成，点「安装」继续', style: TextStyle(fontSize: 11.5)),
+              ],
+            ),
+          )
+        else
+          Padding(
+            padding: const EdgeInsets.only(top: 6),
+            child: Text(
+              '下载在后台进行，通知栏可以看到进度，退出这个弹窗也不会中断。',
+              style: TextStyle(fontSize: 10.5, color: scheme.onSurfaceVariant),
+            ),
+          ),
+      ],
+    );
+  }
+
+  String _size(int bytes) {
+    if (bytes <= 0) return '0 B';
+    if (bytes >= 1024 * 1024) {
+      return '${(bytes / 1024 / 1024).toStringAsFixed(1)} MB';
+    }
+    if (bytes >= 1024) return '${(bytes / 1024).toStringAsFixed(0)} KB';
+    return '$bytes B';
+  }
+}
+
+/// 波浪进度条。
+///
+/// 一条横向的进度，填充部分顶部有两条反向流动的正弦波，
+/// 既能看到真实百分比，也不会像普通进度条那样呆板。
+class WaveProgressBar extends StatefulWidget {
+  final double fraction;
+  final Color color;
+  final Color background;
+  final double height;
+
+  const WaveProgressBar({
+    super.key,
+    required this.fraction,
+    required this.color,
+    required this.background,
+    this.height = 34,
+  });
+
+  @override
+  State<WaveProgressBar> createState() => _WaveProgressBarState();
+}
+
+class _WaveProgressBarState extends State<WaveProgressBar>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _controller;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 1800),
+    )..repeat();
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedBuilder(
+      animation: _controller,
+      builder: (context, _) => ClipRRect(
+        borderRadius: BorderRadius.circular(8),
+        child: SizedBox(
+          height: widget.height,
+          width: double.infinity,
+          child: CustomPaint(
+            painter: _WavePainter(
+              fraction: widget.fraction.clamp(0.0, 1.0),
+              phase: _controller.value,
+              color: widget.color,
+              background: widget.background,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _WavePainter extends CustomPainter {
+  final double fraction;
+  final double phase;
+  final Color color;
+  final Color background;
+
+  const _WavePainter({
+    required this.fraction,
+    required this.phase,
+    required this.color,
+    required this.background,
+  });
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final radius = Radius.circular(size.height / 2);
+    final bgPaint = Paint()..color = background;
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(Offset.zero & size, radius),
+      bgPaint,
+    );
+    if (fraction <= 0) return;
+
+    final fillWidth = size.width * fraction;
+    canvas.save();
+    canvas.clipRRect(RRect.fromRectAndRadius(
+      Rect.fromLTWH(0, 0, fillWidth, size.height),
+      radius,
+    ));
+
+    final fill = Paint()
+      ..shader = LinearGradient(
+        colors: [color.withValues(alpha: 0.78), color],
+        begin: Alignment.topLeft,
+        end: Alignment.bottomRight,
+      ).createShader(Rect.fromLTWH(0, 0, fillWidth, size.height));
+    canvas.drawRect(Rect.fromLTWH(0, 0, fillWidth, size.height), fill);
+
+    // 两条波：一条往前走，一条慢半拍、透明度更低，叠出水流感。
+    _drawWave(canvas, size, fillWidth, 6.0, 0.0,
+        Colors.white.withValues(alpha: 0.20));
+    _drawWave(canvas, size, fillWidth, 5.0, math.pi,
+        Colors.white.withValues(alpha: 0.12));
+
+    canvas.restore();
+  }
+
+  void _drawWave(
+    Canvas canvas,
+    Size size,
+    double width,
+    double amplitude,
+    double phaseOffset,
+    Color waveColor,
+  ) {
+    if (width <= 0) return;
+    final wavelength = math.max(width, 80.0);
+    final path = Path()..moveTo(0, size.height * 0.48);
+    for (double x = 0; x <= width; x += 2) {
+      final y = size.height * 0.48 +
+          math.sin((x / wavelength) * math.pi * 2 +
+                  phase * math.pi * 2 +
+                  phaseOffset) *
+              amplitude;
+      path.lineTo(x, y);
+    }
+    path
+      ..lineTo(width, size.height)
+      ..lineTo(0, size.height)
+      ..close();
+    canvas.drawPath(path, Paint()..color = waveColor);
+  }
+
+  @override
+  bool shouldRepaint(_WavePainter old) =>
+      old.phase != phase ||
+      old.fraction != fraction ||
+      old.color != color ||
+      old.background != background;
+}
