@@ -126,6 +126,22 @@ The public API only exposes model inference. Balance, billing and key management
 - Do not use it for bulk registration, abusing credits or reselling quotas.
 - Endpoints may break when the official frontend changes. The original author only commits to updating the paths in `ApiConfig`; if the response schema changes too, adapting is up to the community.
 
+## Copyright and attribution
+
+The project is owned by **YOYOFeelings**. So that nobody can strip the interface and ship it closed-source, the attribution is not in one place but spread across several layers, which makes removal expensive:
+
+| Where | What |
+| --- | --- |
+| First line of every source file | `SPDX-License-Identifier: AGPL-3.0-only` plus the copyright notice |
+| `lib/core/provenance.dart` | Central declaration: author, license, repository, banner text |
+| Profile → About & license | Dialog showing author, license, repository link and an AGPL obligations summary |
+| Profile → Copyright holder | Always shows `YOYOFeelings · 2026` |
+| Startup log | Copyright banner printed to logcat, also in release builds |
+| `libapp.so` inside the APK | Attribution strings are AOT-compiled into the binary and can be recovered with `strings` |
+| APK assets | `assets/legal/LICENSE` and `NOTICE` ship with the app; decompiling reveals the full license |
+
+Keep all of it when you fork. To be clear: markers only raise the cost of removal and make provenance traceable — the actual teeth come from AGPL-3.0. Modified distributions must be open source, and so must modified versions offered as a network service. Deliberately erasing the attribution and publishing closed source is a plain license violation.
+
 ## License
 
 [GNU Affero General Public License v3.0](LICENSE) (AGPL-3.0)

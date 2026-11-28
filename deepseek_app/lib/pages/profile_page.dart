@@ -1,9 +1,15 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 YOYOFeelings (https://github.com/YOYOFeelings/deepseek-assistant)
+// 本文件是 DeepSeek 助手的一部分，以 AGPL-3.0 授权；修改后分发必须同样开源。
+// 移除本声明或以闭源方式二次发布，均违反许可证条款。
+
 import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../api/deepseek_api.dart';
 import '../core/api_exception.dart';
 import '../core/app_colors.dart';
+import '../core/provenance.dart';
 import '../core/service_locator.dart';
 import '../widgets/account_sheet.dart';
 import '../models/models.dart';
@@ -89,6 +95,86 @@ class _ProfilePageState extends State<ProfilePage> {
     );
   }
 
+  Future<void> _openUrl(String url) async {
+    final uri = Uri.parse(url);
+    if (await canLaunchUrl(uri)) {
+      await launchUrl(uri, mode: LaunchMode.externalApplication);
+    }
+  }
+
+  /// 关于页同时承担署名作用：作者、协议、仓库地址都在这里固定展示。
+  void _showAbout() {
+    showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('关于'),
+        content: SingleChildScrollView(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                '${Provenance.appName} v${Provenance.appVersion}',
+                style: Theme.of(ctx).textTheme.titleMedium,
+              ),
+              const SizedBox(height: 12),
+              _aboutRow(ctx, '作者', Provenance.ownerDisplay),
+              _aboutRow(ctx, '协议', Provenance.licenseId),
+              _aboutRow(ctx, '仓库', 'github.com/YOYOFeelings/deepseek-assistant'),
+              const SizedBox(height: 8),
+              Text(
+                Provenance.notice,
+                style: Theme.of(ctx).textTheme.bodySmall,
+              ),
+              const SizedBox(height: 12),
+              Text(
+                Provenance.stamp,
+                style: Theme.of(ctx).textTheme.labelSmall?.copyWith(
+                      color: Theme.of(ctx).colorScheme.outline,
+                    ),
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => _openUrl(Provenance.licenseRepoUrl),
+            child: const Text('许可证全文'),
+          ),
+          TextButton(
+            onPressed: () => _openUrl(Provenance.repository),
+            child: const Text('源码仓库'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('关闭'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _aboutRow(BuildContext ctx, String label, String value) => Padding(
+        padding: const EdgeInsets.only(bottom: 6),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            SizedBox(
+              width: 44,
+              child: Text(
+                label,
+                style: Theme.of(ctx).textTheme.bodySmall?.copyWith(
+                      color: Theme.of(ctx).colorScheme.outline,
+                    ),
+              ),
+            ),
+            Expanded(
+              child: Text(value, style: Theme.of(ctx).textTheme.bodyMedium),
+            ),
+          ],
+        ),
+      );
+
   @override
   Widget build(BuildContext context) {
     final profile = _profile;
@@ -153,12 +239,22 @@ class _ProfilePageState extends State<ProfilePage> {
               ),
             ),
             const SizedBox(height: AppStyles.itemGap),
-            const Card(
-              child: ListTile(
-                leading: Icon(Icons.info_outline),
-                title: Text('关于'),
-                subtitle: Text('DeepSeek 助手 v1.0 · Material Design 3'),
-              ),
+            Card(
+              child: Column(children: [
+                ListTile(
+                  leading: const Icon(Icons.info_outline),
+                  title: const Text('关于与开源许可'),
+                  subtitle: const Text('AGPL-3.0 · 社区维护'),
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap: _showAbout,
+                ),
+                const Divider(height: 1),
+                const ListTile(
+                  leading: Icon(Icons.copyright_outlined),
+                  title: Text('版权所有者'),
+                  subtitle: Text('YOYOFeelings · 2026'),
+                ),
+              ]),
             ),
           ],
         ),

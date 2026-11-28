@@ -1,0 +1,30 @@
+DeepSeek 助手 (deepseek-assistant)
+Copyright (C) 2026 YOYOFeelings
+https://github.com/YOYOFeelings/deepseek-assistant
+
+本程序是自由软件，以 GNU Affero General Public License v3.0 授权发布。
+许可证全文见同目录的 LICENSE 文件，或访问：
+https://www.gnu.org/licenses/agpl-3.0.html
+
+你可以自由使用、修改和分发本程序，包括商业用途。但请注意：
+
+1. 修改后分发，必须以同样的 AGPL-3.0 协议开源，并完整保留本版权声明。
+2. 即使不分发安装包，只把修改版作为网络服务提供给他人使用，也必须公开源代码。
+3. 移除或篡改本版权与许可证声明后二次发布，属于违反许可证的行为。
+
+本程序不提供任何担保。它调用的是 DeepSeek 网页控制台自身使用的内部接口，
+与 DeepSeek 官方无隶属关系；接口随时可能变更，仅用于个人学习与自用。
+
+如果你是从第三方渠道拿到这个应用，且其界面删除了作者署名，
+那么它很可能违反了 AGPL-3.0。请到上面的仓库地址获取原始版本。
+
+--------------------------------------------------------------------
+
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU Affero General Public License as published
+by the Free Software Foundation, version 3 of the License.
+
+This program is distributed in the hope that it will be useful, but
+WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+GNU Affero General Public License for more details.

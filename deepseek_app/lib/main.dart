@@ -1,12 +1,21 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 YOYOFeelings (https://github.com/YOYOFeelings/deepseek-assistant)
+// 本文件是 DeepSeek 助手的一部分，以 AGPL-3.0 授权；修改后分发必须同样开源。
+// 移除本声明或以闭源方式二次发布，均违反许可证条款。
+
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import 'core/app_colors.dart';
+import 'core/provenance.dart';
 import 'core/service_locator.dart';
 import 'pages/login_page.dart';
 import 'widgets/home_shell.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  // 版权横幅会随 AOT 编译进入产物，release 包的 logcat 里同样可见。
+  debugPrint(Provenance.bootBanner);
   await deepSeekApi.restore();
   await dataCache.init();
   runApp(const DeepSeekApp());
