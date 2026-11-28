@@ -2,6 +2,13 @@
 
 English | [简体中文](README.md)
 
+> [!IMPORTANT]
+> **Project status: community-maintained, feature development by the original author has stopped**
+>
+> This project has moved to a community-maintained model. The original author **no longer adds features, fixes UI issues, or handles feature requests and pull requests**. If you want a different UI, more features or a bug fix, fork it and maintain your own build — contributions back are welcome, but not guaranteed to be reviewed.
+>
+> The original author keeps exactly one responsibility: **the request endpoints**. When a DeepSeek frontend update breaks the calls, the paths and field mappings in `ApiConfig` get updated so the app can still sign in and fetch data. Everything else is up to the community.
+
 An Android client built with Flutter and Material Design 3 for viewing **real** account data on the DeepSeek open platform: balance, usage trends, API keys, and top-up history.
 
 > This is an unofficial third-party client, not affiliated with DeepSeek. It talks to the internal endpoints used by the platform.deepseek.com web console, not the public API. Use it for personal learning only and follow DeepSeek's terms of service.
@@ -107,8 +114,23 @@ The public API only exposes model inference. Balance, billing and key management
 
 - For learning and personal use only. You are responsible for how you use it.
 - Do not use it for bulk registration, abusing credits or reselling quotas.
-- Endpoints may break when the official frontend changes; update `ApiConfig` accordingly.
+- Endpoints may break when the official frontend changes. The original author only commits to updating the paths in `ApiConfig`; if the response schema changes too, adapting is up to the community.
 
 ## License
 
-[MIT](LICENSE)
+[GNU Affero General Public License v3.0](LICENSE) (AGPL-3.0)
+
+```
+Copyright (C) 2026 DeepSeek Assistant contributors
+```
+
+This is one of the strictest open source licenses, and the reason is simple: this project reverse-engineers the private endpoints of the official web console. If someone ever turns it into a paid client or ships a closed-source fork, the code should flow back to the community.
+
+What it means for you:
+
+- Use, modify and redistribute freely, including commercially
+- **If you distribute a modified version, it must be released under AGPL-3.0** with the copyright notice kept intact
+- **Even without distributing a binary, if you run it as a network service for others, you must publish the source** — that is the extra clause AGPL adds on top of GPL
+- No warranty of any kind
+
+If you just use it yourself without modifying it, there is nothing you need to do.
