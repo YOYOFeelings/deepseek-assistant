@@ -17,6 +17,12 @@
 
 > 本项目是非官方第三方客户端，与 DeepSeek 官方无隶属关系。它调用的是 platform.deepseek.com 网页端自身使用的内部接口，不是官方开放 API。请仅用于个人学习，并遵守 DeepSeek 的服务条款。
 
+## 下载
+
+不想自己编译，直接去 [Releases](https://github.com/YOYOFeelings/deepseek-assistant/releases/latest) 下 APK 安装。
+
+使用 debug 签名，安装时需要允许「未知来源」。支持 arm64-v8a / armeabi-v7a / x86_64，Android 6.0 及以上。
+
 ## 功能
 
 - **概览**：可用余额大卡、充值余额 / 赠送额度 / 累计消费统计、按小时消费柱状图、按 API Key 拆分的费用曲线、余额构成饼图

@@ -17,6 +17,12 @@ An Android client built with Flutter and Material Design 3 for viewing **real** 
 
 > This is an unofficial third-party client, not affiliated with DeepSeek. It talks to the internal endpoints used by the platform.deepseek.com web console, not the public API. Use it for personal learning only and follow DeepSeek's terms of service.
 
+## Download
+
+Don't want to build it yourself? Grab the APK from [Releases](https://github.com/YOYOFeelings/deepseek-assistant/releases/latest).
+
+It is debug-signed, so you need to allow installation from unknown sources. Supports arm64-v8a, armeabi-v7a and x86_64 on Android 6.0 and above.
+
 ## Features
 
 - **Overview**: balance card, topped-up / granted / consumed totals, hourly spend bar chart, per-key cost curves, balance breakdown pie chart
