@@ -51,7 +51,7 @@ flutter build apk --release
 
 ## 代码约定
 
-- 每个源文件保留开头四行 SPDX 版权声明，这是 AGPL-3.0 的要求，不是装饰。
+- 每个源文件保留开头的 SPDX 许可声明。
 - `flutter analyze` 必须 0 error。`info` 级别的 `prefer_const` 尽量顺手修掉。
 - 颜色只从 `lib/core/app_colors.dart` 取，不要在页面里写死 `Colors.grey`。
 - 新增文案用简体中文，简洁直白，不要写营销腔。
@@ -111,7 +111,7 @@ Every URL, header and timeout lives in `ApiConfig` at the top of `lib/api/deepse
 
 ## Conventions
 
-- Keep the four-line SPDX header in every source file — it is an AGPL-3.0 requirement.
+- Keep the SPDX header at the top of every source file.
 - `flutter analyze` must report 0 errors.
 - Take colors from `lib/core/app_colors.dart` only.
 - Commit messages use `feat: / fix: / docs: / refactor:` prefixes.
