@@ -495,6 +495,7 @@ class _OverviewPageState extends State<OverviewPage> {
     required Color color,
     required bool skeleton,
   }) {
+    final scheme = Theme.of(context).colorScheme;
     if (skeleton) {
       return Card(
         child: Padding(
@@ -509,19 +510,47 @@ class _OverviewPageState extends State<OverviewPage> {
         ),
       );
     }
+    // 卡片用最亮的表面色 + 一圈细描边，靠边界而不是靠灰底分层；
+    // 数字用正文色，避免整张卡从底到字都在浅灰里糊成一片。
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final accent = isDark ? Color.lerp(color, Colors.white, 0.45)! : color;
+    // 浅色用纯白提亮，深色用高一档的容器色，卡片都能从背景里浮出来。
+    final cardColor =
+        isDark ? scheme.surfaceContainerHigh : scheme.surfaceContainerLowest;
     return Card(
+      color: cardColor,
+      shape: RoundedRectangleBorder(
+        borderRadius: AppStyles.cardBorderRadius,
+        side: BorderSide(color: scheme.outlineVariant.withValues(alpha: 0.7)),
+      ),
       child: Padding(
         padding: const EdgeInsets.all(AppStyles.cardPadding),
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
           Row(children: [
-            Icon(icon, size: 18, color: color),
-            const SizedBox(width: 6),
-            Text(label, style: TextStyle(color: color, fontSize: 13)),
+            Container(
+              width: 30,
+              height: 30,
+              decoration: BoxDecoration(
+                color: accent.withValues(alpha: 0.10),
+                borderRadius: BorderRadius.circular(9),
+              ),
+              child: Icon(icon, size: 17, color: accent),
+            ),
+            const SizedBox(width: 8),
+            Text(label,
+                style: TextStyle(
+                  color: scheme.onSurfaceVariant,
+                  fontSize: 13,
+                )),
           ]),
-          const SizedBox(height: 10),
+          const SizedBox(height: 12),
           Text('¥${value.toStringAsFixed(2)}',
               style: TextStyle(
-                  color: color, fontSize: 22, fontWeight: FontWeight.bold)),
+                color: scheme.onSurface,
+                fontSize: 22,
+                fontWeight: FontWeight.w700,
+                letterSpacing: -0.2,
+              )),
         ]),
       ),
     );

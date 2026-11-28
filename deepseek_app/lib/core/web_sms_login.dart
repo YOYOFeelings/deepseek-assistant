@@ -11,8 +11,9 @@ import 'package:webview_flutter/webview_flutter.dart';
 
 import '../api/deepseek_api.dart';
 import 'api_exception.dart';
-import 'constants.dart';
 import 'app_log.dart';
+import 'constants.dart';
+import 'web_token.dart';
 
 /// 短信验证码登录的提交通道。
 ///
@@ -45,6 +46,9 @@ class WebSmsLogin {
     OverlayEntry? entry;
     Timer? watchdog;
     bool finished = false;
+    bool watching = false;
+    String? baseline;
+    bool baselineReady = false;
 
     void cleanup() {
       watchdog?.cancel();
@@ -69,20 +73,43 @@ class WebSmsLogin {
       }
     }
 
-    /// 拿到业务结果后读 token：登录成功后前端会把凭证写进 localStorage，
-    /// 但写盘和跳转不是同一帧的事，所以给几轮重试。
-    Future<void> grabToken() async {
-      for (var i = 0; i < 25; i++) {
-        final token = await _readToken(controller);
-        if (token != null && token.isNotEmpty) {
-          appLog.info('Auth', '短信验证码登录成功');
+    /// 页面里一旦出现凭证就立刻收工。
+    ///
+    /// 不再等登录接口的响应：官方登录成功后前端会立刻跳转，
+    /// 跳转那一瞬间 XHR 的回调可能已经随旧页面一起被销毁，
+    /// 之前「已经登进去了却报超时」就是这么来的。
+    Future<void> watchToken(WebViewController controller) async {
+      if (watching) return;
+      watching = true;
+      final token = await WebToken.wait(
+        controller,
+        baseline: baseline,
+        timeout: const Duration(seconds: 42),
+        isAborted: () => finished,
+      );
+      if (!finished && token != null && token.isNotEmpty) {
+        appLog.info('Auth', '短信验证码登录成功');
+        succeed(token);
+        return;
+      }
+      if (!finished) {
+        final info = await WebToken.diagnose(controller);
+        appLog.warn('Auth', '等不到登录凭证：$info');
+      }
+    }
+
+    /// 业务码返回成功时主动再抓一次，别完全指望探针。
+    Future<void> probeAfterSuccess() async {
+      for (var i = 0; i < 6; i++) {
+        if (finished) return;
+        final token = await WebToken.readOnce(controller);
+        if (token != null && token.isNotEmpty && token != baseline) {
+          appLog.info('Auth', '短信验证码登录成功（登录响应后读取）');
           succeed(token);
           return;
         }
-        await Future.delayed(const Duration(milliseconds: 400));
-        if (finished) return;
+        await Future.delayed(const Duration(milliseconds: 500));
       }
-      fail('登录已通过但没有拿到凭证，请重试或改用微信扫码');
     }
 
     controller
@@ -95,6 +122,15 @@ class WebSmsLogin {
           } catch (_) {
             return;
           }
+          // 探针抓到的凭证（Authorization 头 / 存储 / Cookie 任一路径）。
+          if (data['t'] == 'token') {
+            final value = data['v'];
+            if (value is String && value.isNotEmpty && value != baseline) {
+              appLog.info('Auth', '短信验证码登录成功（页面探针）');
+              succeed(value);
+            }
+            return;
+          }
           if (data['t'] == 'captcha') {
             fail('这次登录要求人机验证，请重试一次');
             return;
@@ -102,10 +138,12 @@ class WebSmsLogin {
           if (data['t'] != 'result') return;
           final bizCode = data['code'] is int ? data['code'] as int : -1;
           final bizMsg = (data['msg'] as String?) ?? '';
-          if (bizCode == 0) {
-            await grabToken();
-          } else {
+          if (bizCode != 0) {
             fail(_friendly(bizMsg, bizCode));
+          } else {
+            // 登录接口放行了，凭证可能只写在内存里的请求头上，
+            // 这里补一次主动读取，拿不到也没关系，watchToken 还在跑。
+            unawaited(probeAfterSuccess());
           }
         },
       )
@@ -113,6 +151,14 @@ class WebSmsLogin {
         NavigationDelegate(
           onPageFinished: (_) async {
             await _installHooks(controller);
+            await WebToken.installProbe(controller, channel: 'DsLogin');
+            if (!baselineReady) {
+              // 登录页可能还留着上一次的凭证，记下来做对比，避免误判成功。
+              baseline = await WebToken.readOnce(controller);
+              baselineReady = true;
+            }
+            if (finished) return;
+            unawaited(watchToken(controller));
             await Future.delayed(const Duration(milliseconds: 900));
             await _fillAndSubmit(controller, phone: phone, code: code);
           },
@@ -137,8 +183,8 @@ class WebSmsLogin {
     entry = created;
     overlay.insert(created);
 
-    watchdog = Timer(const Duration(seconds: 35), () {
-      fail('登录超时，请检查网络后重试');
+    watchdog = Timer(const Duration(seconds: 46), () {
+      fail('登录提交后没等到登录态回执，请返回后重试（若网页已登录，可直接点「我已登录」）');
     });
 
     return completer.future;
@@ -237,28 +283,43 @@ class WebSmsLogin {
   }
 
   function fill(){
-    var phoneBox = null, codeBox = null;
-    var inputs = document.querySelectorAll('input');
-    for (var i = 0; i < inputs.length; i++) {
-      var ph = inputs[i].getAttribute('placeholder') || '';
-      if (!phoneBox && ph.indexOf('手机号') >= 0) phoneBox = inputs[i];
-      if (!codeBox && ph.indexOf('验证码') >= 0) codeBox = inputs[i];
+    // 官方登录页两个输入框都是 type=tel，靠 placeholder 区分；
+    // 验证码框额外带 autocomplete=one-time-code，英文界面下也只能靠它认。
+    var list = [];
+    var all = document.querySelectorAll('input');
+    for (var i = 0; i < all.length; i++) {
+      if (!all[i].offsetWidth && !all[i].offsetHeight) continue;
+      list.push(all[i]);
     }
-    if (!phoneBox || !codeBox) return false;
-    setVal(phoneBox, phone);
-    setVal(codeBox, code);
+    var codeBox = null, phoneBox = null;
+    for (var j = 0; j < list.length; j++) {
+      var ph = (list[j].getAttribute('placeholder') || '').toLowerCase();
+      var ac = (list[j].getAttribute('autocomplete') || '').toLowerCase();
+      if (!codeBox && (ac === 'one-time-code' || ph.indexOf('验证码') >= 0 || ph.indexOf('code') >= 0)) {
+        codeBox = list[j];
+      } else if (!phoneBox && (ph.indexOf('手机号') >= 0 || ph.indexOf('phone') >= 0 || ph.indexOf('mobile') >= 0)) {
+        phoneBox = list[j];
+      }
+    }
+    if (!codeBox || !phoneBox) return false;
+    if (phoneBox.value !== phone) setVal(phoneBox, phone);
+    if (codeBox.value !== code) setVal(codeBox, code);
     return true;
   }
 
   function clickLogin(){
     // 先点真正的按钮容器，没有就退到最内层的文字节点（事件会冒泡上去）。
+    function hit(el){
+      var t = (el.innerText || '').trim();
+      return t === '登录' || t === 'Login' || t === 'Log in';
+    }
     var nodes = document.querySelectorAll('button, .ds-button, [role=button]');
     for (var i = nodes.length - 1; i >= 0; i--) {
-      if ((nodes[i].innerText || '').trim() === '登录') { nodes[i].click(); return true; }
+      if (hit(nodes[i])) { nodes[i].click(); return true; }
     }
-    var all = document.querySelectorAll('span, div');
-    for (var j = all.length - 1; j >= 0; j--) {
-      if ((all[j].innerText || '').trim() === '登录') { all[j].click(); return true; }
+    var divs = document.querySelectorAll('span, div');
+    for (var j = divs.length - 1; j >= 0; j--) {
+      if (hit(divs[j])) { divs[j].click(); return true; }
     }
     return false;
   }
@@ -275,40 +336,6 @@ class WebSmsLogin {
       await controller.runJavaScript(script);
     } catch (e) {
       appLog.warn('Auth', '自动填写登录信息失败', e);
-    }
-  }
-
-  static Future<String?> _readToken(WebViewController controller) async {
-    const script = r'''
-(function(){
-  var keys = ['userToken', 'deepseek_session'];
-  for (var i = 0; i < keys.length; i++) {
-    var raw = localStorage.getItem(keys[i]);
-    if (!raw) continue;
-    try {
-      var obj = JSON.parse(raw);
-      if (obj && typeof obj === 'object' && obj.value) return obj.value;
-      if (typeof obj === 'string' && obj.length > 20) return obj;
-    } catch (e) {
-      if (raw.length > 20) return raw;
-    }
-  }
-  return '';
-})()
-''';
-    try {
-      final result = await controller.runJavaScriptReturningResult(script);
-      var value = result.toString().trim();
-      if (value.startsWith('"') && value.endsWith('"') && value.length > 2) {
-        try {
-          value = jsonDecode(value) as String;
-        } catch (_) {
-          value = value.substring(1, value.length - 1);
-        }
-      }
-      return value.isEmpty ? null : value;
-    } catch (_) {
-      return null;
     }
   }
 

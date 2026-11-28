@@ -18,11 +18,11 @@ class AppColors {
   /// 充值余额：最深一档。
   static const Color toppedUp = Color(0xFF212121);
 
-  /// 赠送额度：中间灰。
-  static const Color granted = Color(0xFF757575);
+  /// 赠送额度：近黑，做图标与强调块。
+  static const Color granted = Color(0xFF333333);
 
-  /// 累计消费：浅灰。
-  static const Color consumed = Color(0xFFBDBDBD);
+  /// 累计消费：与图表同一支蓝，和「消费金额」图对应。
+  static const Color consumed = Color(0xFF3B6FD4);
 
   /// 图表主色：沉稳的蓝灰，比纯黑耐看，接近官方图表的观感。
   static const Color chartPrimary = Color(0xFF3B6FD4);

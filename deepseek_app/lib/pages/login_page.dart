@@ -16,6 +16,7 @@ import '../core/app_log.dart';
 import '../core/service_locator.dart';
 import '../core/web_sms_login.dart';
 import '../core/web_session.dart';
+import '../core/web_token.dart';
 import '../core/wechat_qr.dart';
 import '../widgets/skeleton.dart';
 
@@ -1280,12 +1281,10 @@ class _WechatQrViewState extends State<_WechatQrView> {
   String? _error;
   WechatScanStatus _status = WechatScanStatus.waiting;
   bool _exchanging = false;
-  bool _readingToken = false;
+  bool _tokenHandled = false;
   int _pollGeneration = 0;
 
   WebViewController? _exchangeController;
-  Timer? _tokenTimer;
-  int _tokenTicks = 0;
 
   @override
   void initState() {
@@ -1296,14 +1295,14 @@ class _WechatQrViewState extends State<_WechatQrView> {
   @override
   void dispose() {
     _pollGeneration++;
-    _tokenTimer?.cancel();
     _session?.dispose();
     super.dispose();
   }
 
   Future<void> _restart() async {
     _pollGeneration++;
-    _tokenTimer?.cancel();
+    _tokenHandled = false;
+    _exchangeController = null;
     _session?.dispose();
     _session = null;
     if (mounted) {
@@ -1364,91 +1363,128 @@ class _WechatQrViewState extends State<_WechatQrView> {
   }
 
   /// 扫码确认后：在不可见的网页里走官方回调，把登录态换回来。
+  ///
+  /// 官方回调本身是个 307：服务端校验完 code 就把登录态写进 Cookie，
+  /// 然后跳 `/sign_in?provider=WECHAT&code=0`。凭证只在响应头里，
+  /// 页面的 localStorage 往往是空的——这就是「明明登录了却拿不到凭证」。
+  /// 所以这里既读页面存储，也读 WebView 的 Cookie 库，还监听请求头。
   void _exchange() {
     final session = _session;
     if (session == null || session.code == null) {
       _restart();
       return;
     }
-    setState(() => _exchanging = true);
-    _exchangeController = WebViewController()
+    setState(() {
+      _exchanging = true;
+      _error = null;
+    });
+    _tokenHandled = false;
+    late final WebViewController controller;
+    controller = WebViewController()
       ..setJavaScriptMode(JavaScriptMode.unrestricted)
       ..setUserAgent(ApiConfig.webUserAgent)
       ..setBackgroundColor(const Color(0xFF000000))
+      ..addJavaScriptChannel(
+        'DsToken',
+        onMessageReceived: (message) {
+          try {
+            final data = jsonDecode(message.message) as Map<String, dynamic>;
+            final value = data['v'];
+            if (data['t'] == 'token' && value is String && value.isNotEmpty) {
+              _acceptToken(value);
+            }
+          } catch (_) {
+            // 非凭证消息，忽略。
+          }
+        },
+      )
+      ..setNavigationDelegate(
+        NavigationDelegate(
+          onPageFinished: (_) =>
+              WebToken.installProbe(controller, channel: 'DsToken'),
+          // 回调带错误码时不必干等，直接把原因说清楚。
+          onUrlChange: (change) {
+            final uri = Uri.tryParse(change.url ?? '');
+            if (uri == null) return;
+            final message = _callbackError(uri);
+            if (message != null && _exchanging) _failExchange(message);
+          },
+        ),
+      )
       ..loadRequest(session.callbackUri);
-    _tokenTicks = 0;
-    _tokenTimer?.cancel();
-    _tokenTimer = Timer.periodic(
-      const Duration(milliseconds: 1200),
-      (_) => _readToken(),
-    );
+    _exchangeController = controller;
+    unawaited(_watchToken(controller));
   }
 
-  Future<void> _readToken() async {
-    if (_readingToken) return;
-    _readingToken = true;
-    _tokenTicks++;
-    try {
-      if (_tokenTicks > 22) {
-        _tokenTimer?.cancel();
-        if (mounted) {
-          setState(() {
-            _exchanging = false;
-            _error = '扫码成功但没换到登录态，请重试或用网页登录';
-            _status = WechatScanStatus.expired;
-          });
-        }
+  /// 回调地址上的 `code` 非 0 就是失败，翻译成能看懂的原因。
+  String? _callbackError(Uri uri) {
+    if (uri.queryParameters['provider'] != 'WECHAT') return null;
+    final code = uri.queryParameters['code'];
+    if (code == null || code.isEmpty || code == '0') return null;
+    return switch (code) {
+      '2' => '微信授权码已失效（可能超时或已在别处用过），请刷新二维码重新扫码',
+      '4' => '这个微信账号已被限制登录',
+      '98' => '微信登录当前暂不可用，请稍后再试或改用手机号登录',
+      _ => '微信登录失败（错误码 $code），请刷新二维码重试',
+    };
+  }
+
+  Future<void> _watchToken(WebViewController controller) async {
+    var attempts = 0;
+    String lastError = '';
+    while (mounted && !_tokenHandled && _exchangeController != null) {
+      final token = await WebToken.wait(
+        controller,
+        timeout: const Duration(seconds: 35),
+        isAborted: () =>
+            !mounted || _tokenHandled || _exchangeController == null,
+      );
+      if (!mounted || _tokenHandled || _exchangeController == null) return;
+      if (token == null || token.isEmpty) break;
+      attempts++;
+      final accepted = await _acceptToken(token);
+      if (accepted) return;
+      lastError = _lastAcceptError;
+      if (attempts >= 2) {
+        _failExchange(lastError.isEmpty
+            ? '微信登录信息校验没通过，请重试或用手机号登录'
+            : '微信登录没通过：$lastError');
         return;
       }
-      final controller = _exchangeController;
-      if (controller == null) return;
-      final token = await _readWebToken(controller);
-      if (token == null) return;
-      _tokenTimer?.cancel();
+    }
+    if (!mounted || _tokenHandled || _exchangeController == null) return;
+    _failExchange('微信已确认登录，但没换到 App 的登录态，请重试或用手机号登录');
+  }
+
+  String _lastAcceptError = '';
+
+  Future<bool> _acceptToken(String token) async {
+    if (_tokenHandled || !mounted) return false;
+    _tokenHandled = true;
+    try {
       await deepSeekApi.login(token);
       appLog.info('Auth', '微信扫码登录成功');
       if (mounted) widget.onLoggedIn();
+      return true;
     } on ApiException catch (e) {
+      _lastAcceptError = e.message;
       appLog.warn('Auth', '微信凭证校验失败：${e.message}');
-    } catch (_) {
-      // 页面还没加载完就读不到，继续轮询。
-    } finally {
-      _readingToken = false;
+    } catch (e) {
+      _lastAcceptError = '网络异常，请稍后重试';
+      appLog.warn('Auth', '微信凭证校验异常：$e');
     }
+    _tokenHandled = false;
+    return false;
   }
 
-  Future<String?> _readWebToken(WebViewController controller) async {
-    const script = r'''
-(function(){
-  var keys = ['userToken','deepseek_session'];
-  for (var i = 0; i < keys.length; i++) {
-    var raw = localStorage.getItem(keys[i]);
-    if (!raw) continue;
-    try {
-      var obj = JSON.parse(raw);
-      if (obj && typeof obj === 'object' && obj.value) return obj.value;
-      if (typeof obj === 'string' && obj.length > 20) return obj;
-    } catch (e) {
-      if (raw.length > 20) return raw;
-    }
-  }
-  return '';
-})()
-''';
-    try {
-      final result = await controller.runJavaScriptReturningResult(script);
-      var value = result.toString().trim();
-      if (value.startsWith('"') && value.endsWith('"') && value.length > 2) {
-        try {
-          value = jsonDecode(value) as String;
-        } catch (_) {
-          value = value.substring(1, value.length - 1);
-        }
-      }
-      return value.isEmpty ? null : value;
-    } catch (_) {
-      return null;
-    }
+  void _failExchange(String message) {
+    if (!mounted) return;
+    setState(() {
+      _exchanging = false;
+      _error = message;
+      _status = WechatScanStatus.expired;
+      _exchangeController = null;
+    });
   }
 
   String get _statusText => _loading
@@ -1474,137 +1510,147 @@ class _WechatQrViewState extends State<_WechatQrView> {
     final scheme = Theme.of(context).colorScheme;
     final expired = _status == WechatScanStatus.expired ||
         _status == WechatScanStatus.canceled;
-    return SingleChildScrollView(
-      padding: const EdgeInsets.fromLTRB(24, 8, 24, 24),
-      child: Column(
-        children: [
-          const SizedBox(height: 8),
-          AnimatedSwitcher(
-            duration: const Duration(milliseconds: 260),
-            switchInCurve: Curves.easeOutCubic,
-            child: Container(
-              key: ValueKey('${_session?.uuid}-$expired'),
-              width: 236,
-              height: 236,
-              padding: const EdgeInsets.all(10),
-              decoration: BoxDecoration(
-                color: Colors.white,
-                borderRadius: BorderRadius.circular(18),
-                boxShadow: [
-                  BoxShadow(
-                    color: Colors.black.withValues(alpha: 0.06),
-                    blurRadius: 18,
-                    offset: const Offset(0, 6),
+    return Stack(
+      children: [
+        SingleChildScrollView(
+          padding: const EdgeInsets.fromLTRB(24, 8, 24, 24),
+          child: Column(
+            children: [
+              const SizedBox(height: 8),
+              AnimatedSwitcher(
+                duration: const Duration(milliseconds: 260),
+                switchInCurve: Curves.easeOutCubic,
+                child: Container(
+                  key: ValueKey('${_session?.uuid}-$expired'),
+                  width: 236,
+                  height: 236,
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: Colors.white,
+                    borderRadius: BorderRadius.circular(18),
+                    boxShadow: [
+                      BoxShadow(
+                        color: Colors.black.withValues(alpha: 0.06),
+                        blurRadius: 18,
+                        offset: const Offset(0, 6),
+                      ),
+                    ],
                   ),
-                ],
-              ),
-              child: Stack(
-                children: [
-                  Positioned.fill(
-                    child: _qr == null
-                        ? const Center(
-                            child: ShimmerBlock(
-                                width: 176, height: 176, radius: 10),
-                          )
-                        : Image.memory(
-                            _qr!,
-                            fit: BoxFit.contain,
-                            gaplessPlayback: true,
-                            filterQuality: FilterQuality.medium,
+                  child: Stack(
+                    children: [
+                      Positioned.fill(
+                        child: _qr == null
+                            ? const Center(
+                                child: ShimmerBlock(
+                                    width: 176, height: 176, radius: 10),
+                              )
+                            : Image.memory(
+                                _qr!,
+                                fit: BoxFit.contain,
+                                gaplessPlayback: true,
+                                filterQuality: FilterQuality.medium,
+                              ),
+                      ),
+                      if (expired || _exchanging)
+                        Positioned.fill(
+                          child: DecoratedBox(
+                            decoration: BoxDecoration(
+                              color: Colors.white.withValues(alpha: 0.94),
+                              borderRadius: BorderRadius.circular(10),
+                            ),
+                            child: Center(
+                              child: _exchanging
+                                  ? const M3Progress(size: 26, strokeWidth: 2.6)
+                                  : TextButton.icon(
+                                      onPressed: _restart,
+                                      icon: const Icon(Icons.refresh, size: 18),
+                                      label: const Text('刷新二维码'),
+                                    ),
+                            ),
                           ),
-                  ),
-                  if (expired || _exchanging)
-                    Positioned.fill(
-                      child: DecoratedBox(
-                        decoration: BoxDecoration(
-                          color: Colors.white.withValues(alpha: 0.94),
-                          borderRadius: BorderRadius.circular(10),
                         ),
-                        child: Center(
-                          child: _exchanging
-                              ? const M3Progress(size: 26, strokeWidth: 2.6)
-                              : TextButton.icon(
-                                  onPressed: _restart,
-                                  icon: const Icon(Icons.refresh, size: 18),
-                                  label: const Text('刷新二维码'),
-                                ),
+                    ],
+                  ),
+                ),
+              ),
+              const SizedBox(height: 18),
+              AnimatedSwitcher(
+                duration: const Duration(milliseconds: 200),
+                child: Row(
+                  key: ValueKey(_statusText),
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Icon(
+                      switch (_status) {
+                        WechatScanStatus.scanned => Icons.check_circle_outline,
+                        WechatScanStatus.confirmed => Icons.autorenew,
+                        WechatScanStatus.expired => Icons.error_outline,
+                        WechatScanStatus.canceled => Icons.cancel_outlined,
+                        WechatScanStatus.waiting => Icons.qr_code_scanner,
+                      },
+                      size: 15,
+                      color: _statusColor(scheme),
+                    ),
+                    const SizedBox(width: 6),
+                    Flexible(
+                      child: Text(
+                        _statusText,
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          color: _statusColor(scheme),
                         ),
                       ),
                     ),
-                ],
-              ),
-            ),
-          ),
-          const SizedBox(height: 18),
-          AnimatedSwitcher(
-            duration: const Duration(milliseconds: 200),
-            child: Row(
-              key: ValueKey(_statusText),
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                Icon(
-                  switch (_status) {
-                    WechatScanStatus.scanned => Icons.check_circle_outline,
-                    WechatScanStatus.confirmed => Icons.autorenew,
-                    WechatScanStatus.expired => Icons.error_outline,
-                    WechatScanStatus.canceled => Icons.cancel_outlined,
-                    WechatScanStatus.waiting => Icons.qr_code_scanner,
-                  },
-                  size: 15,
-                  color: _statusColor(scheme),
+                  ],
                 ),
-                const SizedBox(width: 6),
-                Flexible(
+              ),
+              if (_error != null) ...[
+                const SizedBox(height: 12),
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: scheme.errorContainer,
+                    borderRadius: BorderRadius.circular(10),
+                  ),
                   child: Text(
-                    _statusText,
+                    _error!,
+                    textAlign: TextAlign.center,
                     style: TextStyle(
-                      fontSize: 12.5,
-                      color: _statusColor(scheme),
+                      fontSize: 11.5,
+                      height: 1.45,
+                      color: scheme.onErrorContainer,
                     ),
                   ),
                 ),
               ],
-            ),
-          ),
-          if (_error != null) ...[
-            const SizedBox(height: 12),
-            Container(
-              width: double.infinity,
-              padding: const EdgeInsets.all(10),
-              decoration: BoxDecoration(
-                color: scheme.errorContainer,
-                borderRadius: BorderRadius.circular(10),
-              ),
-              child: Text(
-                _error!,
+              const SizedBox(height: 16),
+              Text(
+                '二维码来自微信开放平台，与电脑端扫码登录是同一个入口。',
                 textAlign: TextAlign.center,
                 style: TextStyle(
                   fontSize: 11.5,
-                  height: 1.45,
-                  color: scheme.onErrorContainer,
+                  height: 1.5,
+                  color: scheme.onSurfaceVariant,
                 ),
               ),
-            ),
-          ],
-          const SizedBox(height: 16),
-          Text(
-            '二维码来自微信开放平台，与电脑端扫码登录是同一个入口。',
-            textAlign: TextAlign.center,
-            style: TextStyle(
-              fontSize: 11.5,
-              height: 1.5,
-              color: scheme.onSurfaceVariant,
-            ),
+            ],
           ),
-          if (_exchangeController != null)
-            // 换票用的网页不展示给用户，只保留 1×1 的渲染区域让脚本能跑。
-            SizedBox(
-              width: 1,
-              height: 1,
+        ),
+        // 换票用的网页不展示给用户，但必须真的参与布局：
+        // 尺寸为 1×1 或放在 Offstage 里时，Android 侧可能不合成，
+        // 页面看似在加载、脚本却不执行。放到屏幕外是最稳的做法。
+        if (_exchangeController != null)
+          Positioned(
+            left: -1200,
+            top: 0,
+            width: 400,
+            height: 700,
+            child: IgnorePointer(
               child: WebViewWidget(controller: _exchangeController!),
             ),
-        ],
-      ),
+          ),
+      ],
     );
   }
 }
