@@ -436,8 +436,7 @@ class DeepSeekApi {
           onAuthExpired?.call();
           throw const ApiException(ApiCodes.invalidToken, '登录凭证无效或已过期');
         }
-        throw const ApiException(
-            ApiCodes.invalidToken, '账号服务不认当前凭证，请重新登录后再试');
+        throw const ApiException(ApiCodes.invalidToken, '账号服务不认当前凭证，请重新登录后再试');
       }
       throw ApiException(
           gatewayCode, '${payload['msg'] ?? '网关错误 $gatewayCode'}');
@@ -635,12 +634,107 @@ class DeepSeekApi {
   /// 官方 amount 与 cost 两个接口都按「Key + 模型」拆 series，这里合并成
   /// 一个 Key 一块，模型收进列表，避免同一个 Key 用了多个模型时只显示一个。
   /// 传 trackingId 时走服务端过滤（api_key_tracking_id），拿到的就是这个 Key 的全部数据。
+  ///
+  /// 接口单次最多只查 31 天（官方页面原话是「只支持查询最多 31 天的数据」），
+  /// 自定义范围一旦跨月就会被整段拒绝——这就是「选了 10 月到 11 月又跳回本月」
+  /// 的真正原因。超过上限时按 30 天切段分别请求，再合并成一份结果。
   Future<UsageSnapshot> fetchUsageByKey({
     UsageRange range = const UsageRange(UsagePreset.last7),
     String? trackingId,
   }) async {
     final now = DateTime.now();
     final (start, end) = range.resolve(now);
+    final segments = _splitSegments(start, end);
+    if (segments.length == 1) {
+      return _fetchUsageSegment(start, end, trackingId, now);
+    }
+
+    // 一次最多并 4 段，段数多时不至于把网关打得太多请求。
+    final parts = <UsageSnapshot>[];
+    for (var i = 0; i < segments.length; i += 4) {
+      final batch = segments.skip(i).take(4);
+      parts.addAll(await Future.wait([
+        for (final segment in batch)
+          _fetchUsageSegment(segment.$1, segment.$2, trackingId, now),
+      ]));
+    }
+    appLog.info('Usage', '跨度超过 31 天，已按 ${segments.length} 段查询后合并');
+    return _mergeSnapshots(parts);
+  }
+
+  /// 接口单次查询上限是 31 天，这里用 30 天，给边界留一天余量。
+  static const int _maxSegmentDays = 30;
+
+  List<(DateTime, DateTime)> _splitSegments(DateTime start, DateTime end) {
+    // 官方上限是 31 天，「上月」正好 31 天，不必拆。
+    if (end.difference(start).inDays <= 31) return [(start, end)];
+    final segments = <(DateTime, DateTime)>[];
+    var cursor = start;
+    while (cursor.isBefore(end)) {
+      // 用日历加法而不是 Duration，避免夏令时把零点挪成 23:00。
+      var next =
+          DateTime(cursor.year, cursor.month, cursor.day + _maxSegmentDays);
+      if (next.isAfter(end)) next = end;
+      segments.add((cursor, next));
+      cursor = next;
+    }
+    return segments;
+  }
+
+  /// 合并多段结果：同一个 Key 的点全部摊平，再按「日期 + 小时 + 模型」去重累加。
+  UsageSnapshot _mergeSnapshots(List<UsageSnapshot> parts) {
+    final buckets = <String, List<KeyUsagePoint>>{};
+    final names = <String, String>{};
+    final modelsByKey = <String, List<String>>{};
+    final allModels = <String>{};
+
+    for (final part in parts) {
+      allModels.addAll(part.models);
+      for (final group in part.groups) {
+        final id = group.trackingId.isNotEmpty
+            ? group.trackingId
+            : (group.keyName.isNotEmpty
+                ? 'name:${group.keyName}'
+                : 'untracked');
+        buckets.putIfAbsent(id, () => []).addAll(group.points);
+        if (group.keyName.isNotEmpty) {
+          names.putIfAbsent(id, () => group.keyName);
+        }
+        final models = modelsByKey.putIfAbsent(id, () => []);
+        for (final model in group.models) {
+          if (model.isNotEmpty && !models.contains(model)) models.add(model);
+        }
+      }
+    }
+    return _assembleSnapshot(buckets, names, modelsByKey, allModels);
+  }
+
+  /// 把「Key → 点集」组装成快照，单段与多段合并共用同一套收尾逻辑。
+  UsageSnapshot _assembleSnapshot(
+    Map<String, List<KeyUsagePoint>> buckets,
+    Map<String, String> names,
+    Map<String, List<String>> modelsByKey,
+    Set<String> allModels,
+  ) {
+    final groups = <KeyUsageGroup>[];
+    for (final entry in buckets.entries) {
+      groups.add(KeyUsageGroup(
+        keyName: names[entry.key] ?? '',
+        trackingId: entry.key.startsWith('name:') ? '' : entry.key,
+        models: modelsByKey[entry.key] ?? const [],
+        points: _mergePoints(entry.value),
+      ));
+    }
+    groups.sort((a, b) => b.totalCost.compareTo(a.totalCost));
+    return UsageSnapshot(groups: groups, models: allModels.toList());
+  }
+
+  Future<UsageSnapshot> _fetchUsageSegment(
+    DateTime start,
+    DateTime end,
+    String? trackingId,
+    DateTime now,
+  ) async {
     final query = <String, String>{
       'start': '${start.millisecondsSinceEpoch ~/ 1000}',
       'end': '${end.millisecondsSinceEpoch ~/ 1000}',
@@ -669,8 +763,9 @@ class DeepSeekApi {
                 ? 'name:${group.keyName}'
                 : 'untracked');
         buckets.putIfAbsent(id, () => []).addAll(group.points);
-        if (group.keyName.isNotEmpty)
+        if (group.keyName.isNotEmpty) {
           names.putIfAbsent(id, () => group.keyName);
+        }
         final models = modelsByKey.putIfAbsent(id, () => []);
         for (final model in group.models) {
           if (model.isNotEmpty && !models.contains(model)) models.add(model);
@@ -681,18 +776,7 @@ class DeepSeekApi {
 
     absorb(amount.series);
     absorb(cost.series);
-
-    final groups = <KeyUsageGroup>[];
-    for (final entry in buckets.entries) {
-      groups.add(KeyUsageGroup(
-        keyName: names[entry.key] ?? '',
-        trackingId: entry.key.startsWith('name:') ? '' : entry.key,
-        models: modelsByKey[entry.key] ?? const [],
-        points: _mergePoints(entry.value),
-      ));
-    }
-    groups.sort((a, b) => b.totalCost.compareTo(a.totalCost));
-    return UsageSnapshot(groups: groups, models: allModels.toList());
+    return _assembleSnapshot(buckets, names, modelsByKey, allModels);
   }
 
   /// 同一时间槽的点累加：amount 与 cost 是两份独立数据，必须按 date+hour 合并。

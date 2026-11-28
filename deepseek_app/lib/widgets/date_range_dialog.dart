@@ -91,6 +91,26 @@ class _DateRangeDialogState extends State<DateRangeDialog> {
     });
   }
 
+  /// 上月整月。
+  void _applyLastMonth() {
+    final start = DateTime(_limit.year, _limit.month - 1, 1);
+    setState(() {
+      _start = start;
+      _end = DateTime(_limit.year, _limit.month, 0);
+      _month = start;
+    });
+  }
+
+  /// 上月 1 日到今天：跨月的「最近一段」，用的人最多。
+  void _applyFromLastMonth() {
+    final start = DateTime(_limit.year, _limit.month - 1, 1);
+    setState(() {
+      _start = start;
+      _end = _limit;
+      _month = start;
+    });
+  }
+
   bool _sameDay(DateTime a, DateTime b) =>
       a.year == b.year && a.month == b.month && a.day == b.day;
 
@@ -146,10 +166,13 @@ class _DateRangeDialogState extends State<DateRangeDialog> {
               const SizedBox(height: 10),
               Wrap(
                 spacing: 8,
+                runSpacing: 6,
                 children: [
                   _presetChip('近 7 天', () => _applyPreset(7)),
                   _presetChip('近 30 天', () => _applyPreset(30)),
                   _presetChip('本月', _applyThisMonth),
+                  _presetChip('上月', _applyLastMonth),
+                  _presetChip('上月至今', _applyFromLastMonth),
                 ],
               ),
               const SizedBox(height: 12),

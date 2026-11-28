@@ -8,6 +8,7 @@ import 'package:fl_chart/fl_chart.dart';
 
 import '../core/api_exception.dart';
 import '../core/app_colors.dart';
+import '../core/app_log.dart';
 import '../core/service_locator.dart';
 import '../models/models.dart';
 import '../widgets/date_range_dialog.dart';
@@ -42,6 +43,9 @@ class _OverviewPageState extends State<OverviewPage> {
   bool _isRefreshing = false;
   String? _errorMessage;
   String? _cacheNotice;
+
+  /// 用量区独立的错误：余额和用量互不牵连，时间范围没拉到数据时只提示这一块。
+  String? _usageError;
 
   @override
   void initState() {
@@ -95,6 +99,7 @@ class _OverviewPageState extends State<OverviewPage> {
         }
         _errorMessage = null;
         _cacheNotice = null;
+        _usageError = null;
       });
       await dataCache.saveOverview(
         balance,
@@ -149,6 +154,7 @@ class _OverviewPageState extends State<OverviewPage> {
     setState(() {
       _usageLoading = true;
       _cacheNotice = null;
+      _usageError = null;
     });
     try {
       final snapshot = await deepSeekApi.fetchUsageByKey(
@@ -159,6 +165,7 @@ class _OverviewPageState extends State<OverviewPage> {
       setState(() {
         _usage = snapshot;
         _usageLoading = false;
+        _usageError = null;
       });
       final balance = _balance;
       final profile = _profile;
@@ -176,26 +183,32 @@ class _OverviewPageState extends State<OverviewPage> {
       if (!mounted) return false;
       setState(() {
         _usageLoading = false;
-        _cacheNotice = e.message;
+        _usage = UsageSnapshot.empty;
+        _usageError = e.message;
       });
+      appLog.warn('Usage', '用量加载失败（${_range.label}）：${e.message}');
       return false;
     } catch (e) {
       if (!mounted) return false;
       setState(() {
         _usageLoading = false;
-        _cacheNotice = '用量加载失败：$e';
+        _usage = UsageSnapshot.empty;
+        _usageError = '加载失败：$e';
       });
+      appLog.error('Usage', '用量加载异常（${_range.label}）', e);
       return false;
     }
   }
 
+  /// 切换时间范围。
+  ///
+  /// 失败时**不再回滚选项**：以前一失败就把下拉退回上一个值（往往是「本月」），
+  /// 看起来像「选完日期自己变回去了」。现在保留用户选的范围，把失败原因和
+  /// 重试入口放在用量区里。
   Future<void> _applyRange(UsageRange range) async {
     if (_sameRange(range, _range)) return;
-    final previous = _range;
     setState(() => _range = range);
-    final ok = await _loadUsage();
-    if (!mounted || ok) return;
-    setState(() => _range = previous);
+    await _loadUsage();
   }
 
   bool _sameRange(UsageRange a, UsageRange b) {
@@ -215,8 +228,9 @@ class _OverviewPageState extends State<OverviewPage> {
                 _range.customStart ?? today.subtract(const Duration(days: 6)),
             end: _range.customEnd ?? today,
           )
+        // 没选过自定义时，默认给「上月 1 日 → 今天」：跨月区间是最常见的一档。
         : DateTimeRange(
-            start: today.subtract(const Duration(days: 6)),
+            start: DateTime(today.year, today.month - 1, 1),
             end: today,
           );
 
@@ -616,6 +630,10 @@ class _OverviewPageState extends State<OverviewPage> {
           ],
         ),
         const SizedBox(height: AppStyles.itemGap),
+        if (_usageError != null && !loading) ...[
+          _buildUsageErrorCard(context),
+          const SizedBox(height: AppStyles.itemGap),
+        ],
         if (!loading && groups.isNotEmpty) _buildModelLine(context, groups),
         Row(children: [
           Expanded(
@@ -641,7 +659,7 @@ class _OverviewPageState extends State<OverviewPage> {
           _skeletonChartCard(),
           const SizedBox(height: AppStyles.itemGap),
           _skeletonKeyBlock(),
-        ] else if (groups.isEmpty)
+        ] else if (groups.isEmpty && _usageError == null)
           Card(
             child: Padding(
               padding: const EdgeInsets.all(AppStyles.cardPadding),
@@ -680,6 +698,39 @@ class _OverviewPageState extends State<OverviewPage> {
 
   /// 本次查询覆盖到的模型。接口有时只给「Key + 单个模型」的 series，
   /// 这里把全局 models 也并进来，flash 和 pro 都会出现，不会只剩一个。
+  /// 用量区错误条：保留用户选的时间范围，只把这一块的重试入口摆出来。
+  Widget _buildUsageErrorCard(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Card(
+      color: scheme.surfaceContainerLow,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(14, 10, 8, 10),
+        child: Row(children: [
+          Icon(Icons.error_outline, size: 18, color: scheme.error),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              '这个范围没拉到用量：$_usageError',
+              style: TextStyle(
+                fontSize: 12.5,
+                height: 1.4,
+                color: scheme.onSurfaceVariant,
+              ),
+            ),
+          ),
+          TextButton(
+            onPressed: _loadUsage,
+            style: TextButton.styleFrom(
+              visualDensity: VisualDensity.compact,
+              padding: const EdgeInsets.symmetric(horizontal: 10),
+            ),
+            child: const Text('重试', style: TextStyle(fontSize: 12.5)),
+          ),
+        ]),
+      ),
+    );
+  }
+
   Widget _buildModelLine(BuildContext context, List<KeyUsageGroup> groups) {
     final models = <String>[];
     for (final model in _usage.models) {
