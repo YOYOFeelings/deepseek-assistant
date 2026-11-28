@@ -64,7 +64,7 @@ class _RechargeRecordsPageState extends State<RechargeRecordsPage> {
 
   Widget _buildBody() {
     if (_isLoading) {
-      return const Center(child: M3Progress(size: 32, strokeWidth: 3));
+      return _buildSkeleton();
     }
     if (_errorMessage != null) {
       return Center(
@@ -105,6 +105,71 @@ class _RechargeRecordsPageState extends State<RechargeRecordsPage> {
           }
           return _buildRecordTile(_records[index - 1], index - 1);
         },
+      ),
+    );
+  }
+
+  /// 骨架屏：汇总卡 + 列表项，卡片尺寸和内部间距与真实内容逐项对齐，
+  /// 数据到达时不会跳位，只把占位块换成文字。
+  Widget _buildSkeleton() {
+    return ListView(
+      physics: const NeverScrollableScrollPhysics(),
+      padding: const EdgeInsets.all(AppStyles.pagePadding),
+      children: [
+        Card(
+          color: AppColors.balanceCard,
+          child: Padding(
+            padding: const EdgeInsets.all(20),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: const [
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    ShimmerBlock(width: 64, height: 15, color: Colors.white24),
+                    SizedBox(height: 8),
+                    ShimmerBlock(width: 88, height: 12, color: Colors.white24),
+                  ],
+                ),
+                ShimmerBlock(width: 96, height: 28, radius: 8, color: Colors.white24),
+              ],
+            ),
+          ),
+        ),
+        for (var i = 0; i < 7; i++) _skeletonRecordTile(),
+      ],
+    );
+  }
+
+  Widget _skeletonRecordTile() {
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+        child: Row(
+          children: const [
+            ShimmerBlock(width: 40, height: 40, radius: 20),
+            SizedBox(width: 16),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  ShimmerBlock(width: 128, height: 15),
+                  SizedBox(height: 8),
+                  ShimmerBlock(width: 176, height: 12),
+                ],
+              ),
+            ),
+            SizedBox(width: 12),
+            Column(
+              crossAxisAlignment: CrossAxisAlignment.end,
+              children: [
+                ShimmerBlock(width: 64, height: 15),
+                SizedBox(height: 8),
+                ShimmerBlock(width: 40, height: 11),
+              ],
+            ),
+          ],
+        ),
       ),
     );
   }

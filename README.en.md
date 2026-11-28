@@ -1,17 +1,17 @@
 # DeepSeek Assistant (Unofficial)
 
 [![License: AGPL v3](https://img.shields.io/badge/license-AGPL--3.0-blue.svg)](LICENSE)
-[![Status: community-maintained](https://img.shields.io/badge/status-community--maintained-orange.svg)](#license)
+[![Status: updated occasionally](https://img.shields.io/badge/status-updated%20occasionally-orange.svg)](#license)
 [![Platform: Android](https://img.shields.io/badge/platform-Android-3DDC84.svg)](#)
 
 English | [简体中文](README.md) | [Contributing](CONTRIBUTING.md)
 
 > [!IMPORTANT]
-> **Project status: community-maintained, feature development by the original author has stopped**
+> **Project status: personal project, updated occasionally**
 >
-> This project has moved to a community-maintained model. The original author **no longer adds features, fixes UI issues, or handles feature requests and pull requests**. If you want a different UI, more features or a bug fix, fork it and maintain your own build — contributions back are welcome, but not guaranteed to be reviewed.
+> The author drops by every now and then to adapt to DeepSeek frontend changes, fix bugs and add the odd small feature. There is no schedule and no custom work — chasing for updates usually won't help.
 >
-> The original author keeps exactly one responsibility: **the request endpoints**. When a DeepSeek frontend update breaks the calls, the paths and field mappings in `ApiConfig` get updated so the app can still sign in and fetch data. Everything else is up to the community.
+> Issues and pull requests are welcome, and forking is always fine. Every published build stays in Releases permanently; older versions are never removed.
 
 An Android client built with Flutter and Material Design 3 for viewing **real** account data on the DeepSeek open platform: balance, usage trends, API keys, and top-up history.
 
@@ -25,7 +25,7 @@ It is debug-signed, so you need to allow installation from unknown sources. Supp
 
 ## Features
 
-- **Overview**: balance card, topped-up / granted / consumed totals, hourly spend bar chart, per-key cost curves, balance breakdown pie chart
+- **Overview**: balance card, granted / consumed totals, usage trends filtered by time range (today / 7 days / 30 days / this month / last month) and by a single API key, balance breakdown pie chart
 - **Top up**: preset or custom amount (mutually exclusive), WeChat QR code / Alipay checkout
 - **API keys**: list, create and delete; the full key is shown only once
 - **Billing history**: payments and granted credits merged into one timeline
@@ -44,6 +44,9 @@ It is debug-signed, so you need to allow installation from unknown sources. Supp
 | Overview, top right | Circular spinner | Background refresh in progress; cached data stays visible |
 | Balance card | White round arrow | Refresh balance only |
 | Overview, bottom right | "Add" | Open the API key page to create a key |
+| Overview, usage section | Time range / Key | Two outlined MD3 selects, single choice; switching reloads the usage section only |
+| Overview, usage section | Picking a key | Totals and curves cover that key only; pick "All keys" to reset |
+| Billing history | Opening the page | Summary card and list skeleton first, then the real records |
 | Any long list | Scroll up / down | The floating button collapses / expands |
 | API key page | "+" | Create a key; the name field is outlined and its label floats to the top-left on focus |
 | API key card | Trash icon | Delete the key after confirmation |
@@ -133,7 +136,7 @@ The public API only exposes model inference. Balance, billing and key management
 
 - For learning and personal use only. You are responsible for how you use it.
 - Do not use it for bulk registration, abusing credits or reselling quotas.
-- Endpoints may break when the official frontend changes. The original author only commits to updating the paths in `ApiConfig`; if the response schema changes too, adapting is up to the community.
+- Endpoints may break when the official frontend changes. The paths and field mappings in `ApiConfig` get updated when possible; if you cannot wait, everything you need is in that one class.
 
 ## Copyright
 

@@ -1,6 +1,6 @@
 # 贡献指南 / Contributing
 
-> 本项目已转为**社区维护**。原作者只维护 `ApiConfig` 里的接口路径，功能、界面、适配都由社区推进。
+> 这是一个个人项目，作者会偶尔更新：跟接口、修 bug、少量新功能。所有 PR 和 Issue 都会看，但不保证合并时间。
 
 感谢你愿意花时间。以下内容尽量短，只讲真正会影响合并的部分。
 
@@ -78,7 +78,7 @@ flutter build apk --release
 
 # Contributing (English)
 
-This project is **community-maintained**. The original author only maintains the endpoint paths inside `ApiConfig`; features, UI and compatibility are driven by the community.
+This is a personal project, updated occasionally: endpoint fixes, bug fixes and a few small features. Issues and pull requests are read, but merge times are not promised.
 
 ## Welcome
 

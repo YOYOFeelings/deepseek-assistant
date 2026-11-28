@@ -15,12 +15,17 @@ class OverviewSnapshot {
   final Balance balance;
   final UserProfile profile;
   final List<KeyUsageGroup> usageGroups;
+
+  /// 这份用量对应的统计范围。切换范围后旧快照仍保留，
+  /// 但只有范围一致时才会直接用，避免把 7 天的数字显示成「今天」。
+  final UsagePeriod period;
   final DateTime savedAt;
 
   const OverviewSnapshot({
     required this.balance,
     required this.profile,
     required this.usageGroups,
+    required this.period,
     required this.savedAt,
   });
 
@@ -28,6 +33,7 @@ class OverviewSnapshot {
         'balance': balance.toJson(),
         'profile': profile.toJson(),
         'usageGroups': usageGroups.map((g) => g.toJson()).toList(),
+        'period': period.name,
         'savedAt': savedAt.toIso8601String(),
       };
 
@@ -41,6 +47,10 @@ class OverviewSnapshot {
                 .map((g) => KeyUsageGroup.fromJson(Map<String, dynamic>.from(g)))
                 .toList() ??
             [],
+        period: UsagePeriod.values.firstWhere(
+          (p) => p.name == j['period'],
+          orElse: () => UsagePeriod.last7,
+        ),
         savedAt: DateTime.tryParse((j['savedAt'] as String?) ?? '') ??
             DateTime.fromMillisecondsSinceEpoch(0),
       );
@@ -127,11 +137,13 @@ class DataCache {
     Balance balance,
     UserProfile profile,
     List<KeyUsageGroup> usageGroups,
+    UsagePeriod period,
   ) async {
     final snapshot = OverviewSnapshot(
       balance: balance,
       profile: profile,
       usageGroups: List<KeyUsageGroup>.from(usageGroups),
+      period: period,
       savedAt: DateTime.now(),
     );
     _overview = snapshot;

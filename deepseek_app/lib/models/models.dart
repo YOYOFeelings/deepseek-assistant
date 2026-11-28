@@ -253,3 +253,43 @@ class KeyUsageGroup {
   int get totalRequests => points.fold(0, (sum, point) => sum + point.requests);
   double get totalCost => points.fold(0.0, (sum, point) => sum + point.cost);
 }
+
+/// 用量统计的时间范围，对应官方用量页的快捷选项。
+///
+/// 区间统一为左闭右开 [start, end)，且按本地时区的自然日切分，
+/// 这样「今天」永远是 00:00 到次日 00:00，不会因为时区偏移少算几个小时。
+enum UsagePeriod {
+  today('今天'),
+  last7('近 7 天'),
+  last30('近 30 天'),
+  thisMonth('本月'),
+  lastMonth('上月');
+
+  const UsagePeriod(this.label);
+
+  final String label;
+
+  /// 只有「今天」适合按小时铺 24 个槽，其余范围按天聚合。
+  bool get isHourly => this == UsagePeriod.today;
+
+  (DateTime, DateTime) resolve([DateTime? now]) {
+    final current = now ?? DateTime.now();
+    final today = DateTime(current.year, current.month, current.day);
+    final tomorrow = today.add(const Duration(days: 1));
+    switch (this) {
+      case UsagePeriod.today:
+        return (today, tomorrow);
+      case UsagePeriod.last7:
+        return (today.subtract(const Duration(days: 6)), tomorrow);
+      case UsagePeriod.last30:
+        return (today.subtract(const Duration(days: 29)), tomorrow);
+      case UsagePeriod.thisMonth:
+        return (DateTime(current.year, current.month, 1), tomorrow);
+      case UsagePeriod.lastMonth:
+        return (
+          DateTime(current.year, current.month - 1, 1),
+          DateTime(current.year, current.month, 1),
+        );
+    }
+  }
+}

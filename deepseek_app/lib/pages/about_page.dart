@@ -549,8 +549,8 @@ class _AboutPageState extends State<AboutPage> {
             ),
             const SizedBox(height: 10),
             Text(
-              '${Provenance.ownerDisplay} 不再跟进功能开发，只维护 DeepSeek 官方接口地址。'
-              '接口改版时更新 lib/api/deepseek_api.dart 顶部的 ApiConfig 即可，其余代码无需改动。',
+              '个人项目，偶尔更新。官方改版时跟一下接口，平时修修 bug、'
+              '顺手补点小功能，没有固定节奏，也不接定制需求。',
               style: TextStyle(
                 fontSize: 13,
                 height: 1.6,
@@ -559,7 +559,8 @@ class _AboutPageState extends State<AboutPage> {
             ),
             const SizedBox(height: 8),
             Text(
-              '功能改进、适配新页面、修 bug 都欢迎通过 PR 提交，合并后贡献者会出现在上面的列表里。',
+              '想改界面、加功能、修自己遇到的问题，欢迎提 Issue 或 PR，'
+              '合并后贡献者会出现在上面的列表里。已发布的版本都会留在 Releases。',
               style: TextStyle(
                 fontSize: 13,
                 height: 1.6,

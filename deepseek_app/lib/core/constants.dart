@@ -13,9 +13,6 @@ class AppConstants {
   static const double maxRechargeAmount = 100000;
   static const List<String> presetAmounts = ['10', '50', '100'];
 
-  // 用量统计默认天数
-  static const int defaultUsageRange = 7;
-
   // 支付方式
   static const String payWechat = 'WECHAT';
   static const String payAlipay = 'ALIPAY';

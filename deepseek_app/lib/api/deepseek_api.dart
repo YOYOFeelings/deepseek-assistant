@@ -380,12 +380,12 @@ class DeepSeekApi {
   /// 按 API Key 与模型拆分的用量明细，仿官方用量页。
   ///
   /// amount 与 cost 两个接口的 series 通过 apiKey.tracking_id + model 对齐。
+  /// 时间范围按官方用量页的快捷选项传入，接口只认 start/end 秒级时间戳。
   Future<List<KeyUsageGroup>> fetchUsageByKey({
-    int range = AppConstants.defaultUsageRange,
+    UsagePeriod period = UsagePeriod.last7,
   }) async {
     final now = DateTime.now();
-    final start = DateTime(now.year, now.month, now.day - (range - 1));
-    final end = DateTime(now.year, now.month, now.day + 1);
+    final (start, end) = period.resolve(now);
     final query = {
       'start': '${start.millisecondsSinceEpoch ~/ 1000}',
       'end': '${end.millisecondsSinceEpoch ~/ 1000}',
