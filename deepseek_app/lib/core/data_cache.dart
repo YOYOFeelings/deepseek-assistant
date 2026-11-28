@@ -49,7 +49,8 @@ class OverviewSnapshot {
             UserProfile.fromJson(Map<String, dynamic>.from(j['profile'] ?? {})),
         usageGroups: (j['usageGroups'] as List?)
                 ?.whereType<Map>()
-                .map((g) => KeyUsageGroup.fromJson(Map<String, dynamic>.from(g)))
+                .map(
+                    (g) => KeyUsageGroup.fromJson(Map<String, dynamic>.from(g)))
                 .toList() ??
             [],
         period: j['period'] is Map

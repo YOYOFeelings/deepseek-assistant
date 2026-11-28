@@ -155,7 +155,8 @@ class _RechargeRecordsPageState extends State<RechargeRecordsPage> {
                     ShimmerBlock(width: 88, height: 12, color: Colors.white24),
                   ],
                 ),
-                ShimmerBlock(width: 96, height: 28, radius: 8, color: Colors.white24),
+                ShimmerBlock(
+                    width: 96, height: 28, radius: 8, color: Colors.white24),
               ],
             ),
           ),

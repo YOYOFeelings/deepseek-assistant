@@ -61,6 +61,5 @@ class AppStyles {
   static const double chipGap = 10;
   static const double cardRadius = 16;
 
-  static BorderRadius get cardBorderRadius =>
-      BorderRadius.circular(cardRadius);
+  static BorderRadius get cardBorderRadius => BorderRadius.circular(cardRadius);
 }

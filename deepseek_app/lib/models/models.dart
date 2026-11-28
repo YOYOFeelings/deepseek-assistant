@@ -8,8 +8,7 @@
 
 double _asDouble(dynamic v) =>
     v is num ? v.toDouble() : (double.tryParse('$v') ?? 0.0);
-int _asInt(dynamic v) =>
-    v is num ? v.toInt() : (int.tryParse('$v') ?? 0);
+int _asInt(dynamic v) => v is num ? v.toInt() : (int.tryParse('$v') ?? 0);
 bool _asBool(dynamic v) => v == true || v == 'true' || v == 1;
 
 class Balance {
@@ -302,7 +301,8 @@ class KeyUsageGroup {
     final models = rawModels is List
         ? rawModels.map((m) => '$m').where((m) => m.isNotEmpty).toList()
         : <String>[
-            if ((j['model'] as String?)?.isNotEmpty ?? false) j['model'] as String,
+            if ((j['model'] as String?)?.isNotEmpty ?? false)
+              j['model'] as String,
           ];
     return KeyUsageGroup(
       keyName: (j['keyName'] as String?) ?? '',
@@ -336,8 +336,9 @@ class KeyUsageGroup {
         cost: (current?.cost ?? 0) + point.cost,
       );
     }
-    final list = byModel.values.where((m) =>
-        m.tokens > 0 || m.requests > 0 || m.cost > 0).toList();
+    final list = byModel.values
+        .where((m) => m.tokens > 0 || m.requests > 0 || m.cost > 0)
+        .toList();
     list.sort((a, b) => b.cost.compareTo(a.cost));
     return list;
   }
@@ -530,24 +531,42 @@ class LoginDevice {
   }
 
   static const _enumWords = {
-    'android', 'ios', 'ipados', 'windows', 'win', 'macos', 'mac',
-    'linux', 'web', 'browser', 'harmonyos', 'unknown', 'other', 'mobile',
+    'android',
+    'ios',
+    'ipados',
+    'windows',
+    'win',
+    'macos',
+    'mac',
+    'linux',
+    'web',
+    'browser',
+    'harmonyos',
+    'unknown',
+    'other',
+    'mobile',
   };
 
   String _guessOsFromName() {
     final text = '$name $label'.toLowerCase();
     if (text.contains('iphone') || text.contains('ipad')) return 'iOS';
-    if (text.contains('android') || text.contains('xiaomi') ||
-        text.contains('huawei') || text.contains('oppo') ||
-        text.contains('vivo') || text.contains('redmi') ||
-        text.contains('honor') || text.contains('pixel')) {
+    if (text.contains('android') ||
+        text.contains('xiaomi') ||
+        text.contains('huawei') ||
+        text.contains('oppo') ||
+        text.contains('vivo') ||
+        text.contains('redmi') ||
+        text.contains('honor') ||
+        text.contains('pixel')) {
       return 'Android';
     }
     if (text.contains('mac')) return 'macOS';
     if (text.contains('windows') || text.contains('win')) return 'Windows';
     if (text.contains('linux')) return 'Linux';
-    if (text.contains('chrome') || text.contains('safari') ||
-        text.contains('edge') || text.contains('firefox')) {
+    if (text.contains('chrome') ||
+        text.contains('safari') ||
+        text.contains('edge') ||
+        text.contains('firefox')) {
       return '网页端';
     }
     return '未知设备';

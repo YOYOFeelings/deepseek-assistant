@@ -17,7 +17,8 @@ void main() {
 
     final probes = await service.speedTest(sampleUrl: info.apkUrl);
     for (final probe in probes.take(6)) {
-      print('${probe.proxy.name.padRight(18)} ok=${probe.ok} ${probe.speedLabel}');
+      print(
+          '${probe.proxy.name.padRight(18)} ok=${probe.ok} ${probe.speedLabel}');
     }
     final usable = probes.where((p) => p.ok).length;
     print('可用线路 $usable / ${probes.length}');

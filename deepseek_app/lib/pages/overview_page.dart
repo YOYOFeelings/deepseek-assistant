@@ -211,8 +211,8 @@ class _OverviewPageState extends State<OverviewPage> {
     final today = DateTime(now.year, now.month, now.day);
     final initial = _range.isCustom
         ? DateTimeRange(
-            start: _range.customStart ??
-                today.subtract(const Duration(days: 6)),
+            start:
+                _range.customStart ?? today.subtract(const Duration(days: 6)),
             end: _range.customEnd ?? today,
           )
         : DateTimeRange(
@@ -372,16 +372,22 @@ class _OverviewPageState extends State<OverviewPage> {
                   _buildBalanceCard(balance, skeleton),
                   const SizedBox(height: AppStyles.itemGap),
                   Row(children: [
-                    Expanded(child: _buildStatCard(
-                      label: '赠送额度', value: balance.granted,
+                    Expanded(
+                        child: _buildStatCard(
+                      label: '赠送额度',
+                      value: balance.granted,
                       icon: Icons.card_giftcard_outlined,
-                      color: AppColors.granted, skeleton: skeleton,
+                      color: AppColors.granted,
+                      skeleton: skeleton,
                     )),
                     const SizedBox(width: AppStyles.itemGap),
-                    Expanded(child: _buildStatCard(
-                      label: '累计消费', value: balance.consumed,
+                    Expanded(
+                        child: _buildStatCard(
+                      label: '累计消费',
+                      value: balance.consumed,
                       icon: Icons.trending_up,
-                      color: AppColors.consumed, skeleton: skeleton,
+                      color: AppColors.consumed,
+                      skeleton: skeleton,
                     )),
                   ]),
                 ],
@@ -407,7 +413,8 @@ class _OverviewPageState extends State<OverviewPage> {
             const SizedBox(height: 16),
             Text('加载真实数据失败', style: Theme.of(context).textTheme.titleLarge),
             const SizedBox(height: 8),
-            Text(_errorMessage!, textAlign: TextAlign.center,
+            Text(_errorMessage!,
+                textAlign: TextAlign.center,
                 style: TextStyle(color: colorScheme.onSurfaceVariant)),
             const SizedBox(height: 20),
             FilledButton.icon(
@@ -427,17 +434,21 @@ class _OverviewPageState extends State<OverviewPage> {
         color: AppColors.balanceCard,
         child: Padding(
           padding: const EdgeInsets.all(24),
-          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: const [
-            ShimmerBlock(width: 72, height: 20, color: Colors.white24),
-            SizedBox(height: 8),
-            ShimmerBlock(width: 176, height: 48, radius: 10, color: Colors.white24),
-            SizedBox(height: 6),
-            Row(children: [
-              ShimmerBlock(width: 14, height: 17, radius: 7, color: Colors.white24),
-              SizedBox(width: 4),
-              ShimmerBlock(width: 200, height: 17, color: Colors.white24),
-            ]),
-          ]),
+          child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: const [
+                ShimmerBlock(width: 72, height: 20, color: Colors.white24),
+                SizedBox(height: 8),
+                ShimmerBlock(
+                    width: 176, height: 48, radius: 10, color: Colors.white24),
+                SizedBox(height: 6),
+                Row(children: [
+                  ShimmerBlock(
+                      width: 14, height: 17, radius: 7, color: Colors.white24),
+                  SizedBox(width: 4),
+                  ShimmerBlock(width: 200, height: 17, color: Colors.white24),
+                ]),
+              ]),
         ),
       );
     }
@@ -446,7 +457,8 @@ class _OverviewPageState extends State<OverviewPage> {
       child: Padding(
         padding: const EdgeInsets.all(24),
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          const Text('可用余额', style: TextStyle(color: Colors.white70, fontSize: 14)),
+          const Text('可用余额',
+              style: TextStyle(color: Colors.white70, fontSize: 14)),
           const SizedBox(height: 8),
           Row(
             crossAxisAlignment: CrossAxisAlignment.end,
@@ -487,11 +499,13 @@ class _OverviewPageState extends State<OverviewPage> {
       return Card(
         child: Padding(
           padding: const EdgeInsets.all(AppStyles.cardPadding),
-          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: const [
-            ShimmerBlock(width: 92, height: 22),
-            SizedBox(height: 10),
-            ShimmerBlock(width: 96, height: 27),
-          ]),
+          child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: const [
+                ShimmerBlock(width: 92, height: 22),
+                SizedBox(height: 10),
+                ShimmerBlock(width: 96, height: 27),
+              ]),
         ),
       );
     }
@@ -575,20 +589,23 @@ class _OverviewPageState extends State<OverviewPage> {
         const SizedBox(height: AppStyles.itemGap),
         if (!loading && groups.isNotEmpty) _buildModelLine(context, groups),
         Row(children: [
-          Expanded(child: loading
-              ? _skeletonMetricCard()
-              : _buildMetricCard('消费金额', totalCost,
-                  (v) => '¥${v.toStringAsFixed(2)}')),
+          Expanded(
+              child: loading
+                  ? _skeletonMetricCard()
+                  : _buildMetricCard(
+                      '消费金额', totalCost, (v) => '¥${v.toStringAsFixed(2)}')),
           const SizedBox(width: AppStyles.itemGap),
-          Expanded(child: loading
-              ? _skeletonMetricCard()
-              : _buildMetricCard('API 请求次数', totalRequests.toDouble(),
-                  (v) => '${v.round()} 次')),
+          Expanded(
+              child: loading
+                  ? _skeletonMetricCard()
+                  : _buildMetricCard('API 请求次数', totalRequests.toDouble(),
+                      (v) => '${v.round()} 次')),
           const SizedBox(width: AppStyles.itemGap),
-          Expanded(child: loading
-              ? _skeletonMetricCard()
-              : _buildMetricCard('Tokens', totalTokens.toDouble(),
-                  (v) => _formatCompact(v.round()))),
+          Expanded(
+              child: loading
+                  ? _skeletonMetricCard()
+                  : _buildMetricCard('Tokens', totalTokens.toDouble(),
+                      (v) => _formatCompact(v.round()))),
         ]),
         const SizedBox(height: AppStyles.sectionGap),
         if (loading) ...[
@@ -668,35 +685,41 @@ class _OverviewPageState extends State<OverviewPage> {
   Widget _skeletonMetricCard() => Card(
         child: Padding(
           padding: const EdgeInsets.all(14),
-          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: const [
-            ShimmerBlock(width: 56, height: 15),
-            SizedBox(height: 6),
-            ShimmerBlock(width: 68, height: 22),
-          ]),
+          child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: const [
+                ShimmerBlock(width: 56, height: 15),
+                SizedBox(height: 6),
+                ShimmerBlock(width: 68, height: 22),
+              ]),
         ),
       );
 
   Widget _skeletonChartCard() => Card(
         child: Padding(
           padding: const EdgeInsets.all(AppStyles.cardPadding),
-          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: const [
-            ShimmerBlock(width: 152, height: 20),
-            SizedBox(height: 12),
-            ShimmerBlock(height: 140, radius: 8),
-            SizedBox(height: 4),
-            ShimmerBlock(width: 96, height: 10),
-          ]),
+          child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: const [
+                ShimmerBlock(width: 152, height: 20),
+                SizedBox(height: 12),
+                ShimmerBlock(height: 140, radius: 8),
+                SizedBox(height: 4),
+                ShimmerBlock(width: 96, height: 10),
+              ]),
         ),
       );
 
   Widget _skeletonKeyBlock() => Card(
         child: Padding(
           padding: const EdgeInsets.all(AppStyles.cardPadding),
-          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: const [
-            ShimmerBlock(width: 132, height: 20),
-            SizedBox(height: 12),
-            ShimmerBlock(height: 120, radius: 8),
-          ]),
+          child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: const [
+                ShimmerBlock(width: 132, height: 20),
+                SizedBox(height: 12),
+                ShimmerBlock(height: 120, radius: 8),
+              ]),
         ),
       );
 
@@ -762,7 +785,8 @@ class _OverviewPageState extends State<OverviewPage> {
         padding: const EdgeInsets.all(AppStyles.cardPadding),
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
           Row(children: [
-            const Icon(Icons.graphic_eq, size: 16, color: AppColors.chartPrimary),
+            const Icon(Icons.graphic_eq,
+                size: 16, color: AppColors.chartPrimary),
             const SizedBox(width: 6),
             const Text('ASR / TTS 用量',
                 style: TextStyle(fontWeight: FontWeight.bold)),
@@ -806,7 +830,8 @@ class _OverviewPageState extends State<OverviewPage> {
       children: [
         Row(
           children: [
-            Expanded(child: Text(label, style: const TextStyle(fontSize: 12.5))),
+            Expanded(
+                child: Text(label, style: const TextStyle(fontSize: 12.5))),
             Text(
               '${_formatCompact(usage.tokens)} tokens',
               style: TextStyle(fontSize: 11.5, color: scheme.onSurfaceVariant),
@@ -846,7 +871,8 @@ class _OverviewPageState extends State<OverviewPage> {
       final slots = List<double>.filled(24, 0);
       for (final group in groups) {
         for (final point in group.points) {
-          if (point.hour >= 0 && point.hour < 24) slots[point.hour] += pick(point);
+          if (point.hour >= 0 && point.hour < 24)
+            slots[point.hour] += pick(point);
         }
       }
       return slots;
@@ -897,9 +923,8 @@ class _OverviewPageState extends State<OverviewPage> {
     if (_range.isHourly) {
       return List.generate(
         full.length,
-        (h) => (h == 0 || h == 6 || h == 12 || h == 18 || h == 23)
-            ? full[h]
-            : '',
+        (h) =>
+            (h == 0 || h == 6 || h == 12 || h == 18 || h == 23) ? full[h] : '',
       );
     }
     final count = full.length;
@@ -1008,9 +1033,15 @@ class _OverviewPageState extends State<OverviewPage> {
       child: Row(
         children: [
           Expanded(child: Text('模型', style: style)),
-          SizedBox(width: 58, child: Text('Tokens', textAlign: TextAlign.right, style: style)),
-          SizedBox(width: 46, child: Text('请求', textAlign: TextAlign.right, style: style)),
-          SizedBox(width: 62, child: Text('费用', textAlign: TextAlign.right, style: style)),
+          SizedBox(
+              width: 58,
+              child: Text('Tokens', textAlign: TextAlign.right, style: style)),
+          SizedBox(
+              width: 46,
+              child: Text('请求', textAlign: TextAlign.right, style: style)),
+          SizedBox(
+              width: 62,
+              child: Text('费用', textAlign: TextAlign.right, style: style)),
         ],
       ),
     );
@@ -1094,7 +1125,8 @@ class _OverviewPageState extends State<OverviewPage> {
         interval: 1,
         getTitlesWidget: (value, meta) {
           final index = value.toInt();
-          if (index < 0 || index >= labels.length) return const SizedBox.shrink();
+          if (index < 0 || index >= labels.length)
+            return const SizedBox.shrink();
           final label = labels[index];
           if (label.isEmpty) return const SizedBox.shrink();
           return Padding(
@@ -1134,9 +1166,8 @@ class _OverviewPageState extends State<OverviewPage> {
           fitInsideVertically: true,
           getTooltipItem: (group, groupIndex, rod, rodIndex) {
             final index = group.x.toInt();
-            final label = index >= 0 && index < labels.length
-                ? labels[index]
-                : '';
+            final label =
+                index >= 0 && index < labels.length ? labels[index] : '';
             return BarTooltipItem(
               '$label  ${format(rod.toY)}',
               TextStyle(color: scheme.onInverseSurface, fontSize: 12),
@@ -1156,7 +1187,8 @@ class _OverviewPageState extends State<OverviewPage> {
         bottomTitles: AxisTitles(sideTitles: _bottomTitles(_axisLabels())),
         leftTitles: const AxisTitles(sideTitles: SideTitles(showTitles: false)),
         topTitles: const AxisTitles(sideTitles: SideTitles(showTitles: false)),
-        rightTitles: const AxisTitles(sideTitles: SideTitles(showTitles: false)),
+        rightTitles:
+            const AxisTitles(sideTitles: SideTitles(showTitles: false)),
       ),
       borderData: FlBorderData(show: false),
       barGroups: [
@@ -1218,7 +1250,8 @@ class _OverviewPageState extends State<OverviewPage> {
         bottomTitles: AxisTitles(sideTitles: _bottomTitles(axisLabels)),
         leftTitles: const AxisTitles(sideTitles: SideTitles(showTitles: false)),
         topTitles: const AxisTitles(sideTitles: SideTitles(showTitles: false)),
-        rightTitles: const AxisTitles(sideTitles: SideTitles(showTitles: false)),
+        rightTitles:
+            const AxisTitles(sideTitles: SideTitles(showTitles: false)),
       ),
       borderData: FlBorderData(show: false),
       lineBarsData: [

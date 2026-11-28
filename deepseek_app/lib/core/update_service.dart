@@ -160,7 +160,8 @@ class ReleaseInfo {
     required this.publishedAt,
   });
 
-  String get version => tag.replaceFirst(RegExp(r'^v', caseSensitive: false), '');
+  String get version =>
+      tag.replaceFirst(RegExp(r'^v', caseSensitive: false), '');
 
   String get sizeLabel {
     if (apkSize <= 0) return '';
@@ -295,9 +296,8 @@ class UpdateService {
       final streamed = await _client.send(request).timeout(_probeTimeout);
       if (streamed.statusCode >= 400) {
         // 有的线路不支持 Range，退回 HEAD 只测延迟。
-        final head = await _client
-            .head(Uri.parse(target))
-            .timeout(_probeTimeout);
+        final head =
+            await _client.head(Uri.parse(target)).timeout(_probeTimeout);
         if (head.statusCode >= 400) {
           return ProxyProbe(
             proxy: proxy,
@@ -357,7 +357,8 @@ class UpdateService {
       return DownloadProxy(
         id: 'custom',
         name: '自定义线路',
-        prefix: prefix.isEmpty ? '' : (prefix.endsWith('/') ? prefix : '$prefix/'),
+        prefix:
+            prefix.isEmpty ? '' : (prefix.endsWith('/') ? prefix : '$prefix/'),
         note: prefix,
       );
     }

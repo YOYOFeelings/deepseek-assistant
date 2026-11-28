@@ -86,7 +86,8 @@ class _LogsPageState extends State<LogsPage> {
                       label: const Text('只看错误', style: TextStyle(fontSize: 11)),
                       selected: _onlyErrors,
                       visualDensity: VisualDensity.compact,
-                      onSelected: (value) => setState(() => _onlyErrors = value),
+                      onSelected: (value) =>
+                          setState(() => _onlyErrors = value),
                     ),
                   ],
                 ),
@@ -97,8 +98,10 @@ class _LogsPageState extends State<LogsPage> {
                         child: Padding(
                           padding: const EdgeInsets.all(32),
                           child: Text(
-                            _onlyErrors ? '没有错误日志' : '暂无日志。\n'
-                                '接口报错、返回空内容时会自动记录在这里。',
+                            _onlyErrors
+                                ? '没有错误日志'
+                                : '暂无日志。\n'
+                                    '接口报错、返回空内容时会自动记录在这里。',
                             textAlign: TextAlign.center,
                             style: TextStyle(
                               fontSize: 13,
@@ -149,11 +152,13 @@ class _LogsPageState extends State<LogsPage> {
               children: [
                 Text(
                   entry.timeLabel,
-                  style: TextStyle(fontSize: 10.5, color: scheme.onSurfaceVariant),
+                  style:
+                      TextStyle(fontSize: 10.5, color: scheme.onSurfaceVariant),
                 ),
                 const SizedBox(width: 6),
                 Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
                   decoration: BoxDecoration(
                     color: color.withValues(alpha: 0.12),
                     borderRadius: BorderRadius.circular(3),

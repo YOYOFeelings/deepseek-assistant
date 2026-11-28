@@ -28,7 +28,8 @@ class DownloadStatus {
 
   bool get isDone => state == 'successful';
   bool get isFailed => state == 'failed';
-  bool get isRunning => state == 'running' || state == 'pending' || state == 'paused';
+  bool get isRunning =>
+      state == 'running' || state == 'pending' || state == 'paused';
 
   double get fraction {
     if (totalBytes > 0) {
@@ -100,8 +101,7 @@ class NativeBridge {
   static Future<bool> installApk(String path) async {
     try {
       final ok = await channel.invokeMethod<bool>('installApk', {'path': path});
-      appLog.info('Download', '唤起安装器：${ok == true ? '成功' : '被拒绝'}',
-          path);
+      appLog.info('Download', '唤起安装器：${ok == true ? '成功' : '被拒绝'}', path);
       return ok == true;
     } catch (e, s) {
       appLog.error('Download', '唤起安装器失败', '$e\n$s');
@@ -128,8 +128,7 @@ class NativeBridge {
   /// 设备型号与系统版本，登录接口的 os 字段需要它。
   static Future<({String model, String os})> deviceInfo() async {
     try {
-      final map =
-          await channel.invokeMapMethod<String, dynamic>('deviceInfo');
+      final map = await channel.invokeMapMethod<String, dynamic>('deviceInfo');
       return (
         model: '${map?['model'] ?? 'Android'}',
         os: '${map?['os'] ?? 'Android'}',

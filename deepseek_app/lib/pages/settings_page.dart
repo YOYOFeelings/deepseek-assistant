@@ -76,9 +76,7 @@ class _SettingsPageState extends State<SettingsPage> {
             ),
             for (final proxy in kDownloadProxies)
               ListTile(
-                leading: Icon(proxy.isDirect
-                    ? Icons.public
-                    : Icons.swap_horiz),
+                leading: Icon(proxy.isDirect ? Icons.public : Icons.swap_horiz),
                 title: Text(proxy.name),
                 subtitle: Text(proxy.note),
                 trailing: appPrefs.downloadProxy == proxy.id

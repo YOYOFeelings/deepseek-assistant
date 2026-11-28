@@ -11,9 +11,10 @@ import 'constants.dart';
 /// 避免 root 设备直接读到明文 token。
 class TokenStore {
   TokenStore({FlutterSecureStorage? storage})
-      : _storage = storage ?? const FlutterSecureStorage(
-          aOptions: AndroidOptions(encryptedSharedPreferences: true),
-        );
+      : _storage = storage ??
+            const FlutterSecureStorage(
+              aOptions: AndroidOptions(encryptedSharedPreferences: true),
+            );
 
   final FlutterSecureStorage _storage;
 
@@ -22,6 +23,5 @@ class TokenStore {
   Future<void> save(String token) =>
       _storage.write(key: AppConstants.storageKeyToken, value: token);
 
-  Future<void> clear() =>
-      _storage.delete(key: AppConstants.storageKeyToken);
+  Future<void> clear() => _storage.delete(key: AppConstants.storageKeyToken);
 }

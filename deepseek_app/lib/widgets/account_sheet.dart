@@ -72,7 +72,8 @@ class AccountSheet extends StatelessWidget {
                   _divider(),
                   _row(
                     '手机号码',
-                    profile.areaCode.isNotEmpty && profile.phoneMasked.isNotEmpty
+                    profile.areaCode.isNotEmpty &&
+                            profile.phoneMasked.isNotEmpty
                         ? '+${profile.areaCode} ${profile.phoneMasked}'
                         : profile.phoneMasked,
                   ),

@@ -26,11 +26,28 @@ class ApiConfig {
   static const String webLoginUrl = '$baseUrl/';
   static const String webSignInUrl = '$baseUrl/sign_in';
 
+  /// 账号令牌（登录设备）接口挂在 chat 服务上，不在 platform。
+  ///
+  /// platform.deepseek.com 没有 /auth_token/* 路由，请求会掉进单页应用返回
+  /// index.html，前端只会看到一段 HTML。这是设备列表一直报
+  /// 「返回 HTML 而不是 JSON」的真正原因，路径换到 chat 域即可。
+  static const String accountBaseUrl = 'https://chat.deepseek.com';
+  static const String accountApi = '$accountBaseUrl/api/v0/users';
+
   /// 官方前端网关注入的 x-app-version，接口会校验该头。
   static const String appVersion = '20240425.0';
+  static const String chatAppVersion = '20241129.1';
   static const String userAgent =
       'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 '
       '(KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36';
+
+  /// 内嵌浏览器专用桌面 UA。
+  ///
+  /// 官方登录页在移动 UA 下会切成手机版：微信扫码整块不渲染、布局也变形。
+  /// 只有桌面 UA 才能看到和电脑上一模一样的登录页与扫码入口。
+  static const String webUserAgent =
+      'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
+      '(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
   static const Duration requestTimeout = Duration(seconds: 20);
 
   // ---- 账号与登录 ----
@@ -39,14 +56,19 @@ class ApiConfig {
   static const String login = '/auth-api/v0/users/login';
   static const String loginByMobileSms =
       '/auth-api/v0/users/login_by_mobile_sms';
-  static const String createSmsCode = '/api/v0/users/create_sms_verification_code';
+  static const String createSmsCode =
+      '/api/v0/users/create_sms_verification_code';
 
   // ---- 登录设备与会话 ----
-  // 与官方账号设置里的「登录设备」同一组接口：
+  // 与官方账号设置里的「登录设备」同一组接口，注意它在 chat 服务上：
   // list 返回全部登录令牌，revoke 注销单个设备，logout_all_sessions 踢掉全部。
-  static const String authTokenList = '/auth_token/list';
-  static const String authTokenRevoke = '/auth_token/revoke';
-  static const String logoutAllSessions = '/auth-api/v0/users/logout_all_sessions';
+  static const String authTokenList = '$accountApi/auth_token/list';
+  static const String authTokenRevoke = '$accountApi/auth_token/revoke';
+  static const String logoutAllSessions = '$accountApi/logout_all_sessions';
+
+  /// 平台侧的同名动作，chat 域不认凭证时用它兜底。
+  static const String platformLogoutAllSessions =
+      '/auth-api/v0/users/logout_all_sessions';
 
   // ---- 余额与账单 ----
   static const String userSummary = '/api/v0/users/get_user_summary';
@@ -243,6 +265,23 @@ class DeepSeekApi {
         if (_token != null) 'Authorization': 'Bearer $_token',
       };
 
+  /// 按目标主机生成请求头。
+  ///
+  /// 账号令牌那组接口在 chat 域，Origin/Referer/x-app-version 必须跟着换，
+  /// 否则网关会把它当成跨站请求直接挡掉或退化成网页。
+  Map<String, String> _headersFor(Uri uri) {
+    if (uri.host != Uri.parse(ApiConfig.accountBaseUrl).host) return _headers;
+    return {
+      'User-Agent': ApiConfig.userAgent,
+      'Accept': 'application/json',
+      'Content-Type': 'application/json',
+      'Origin': ApiConfig.accountBaseUrl,
+      'Referer': '${ApiConfig.accountBaseUrl}/',
+      'x-app-version': ApiConfig.chatAppVersion,
+      if (_token != null) 'Authorization': 'Bearer $_token',
+    };
+  }
+
   /// 统一请求入口：发请求、判 HTTP 状态、解三层响应体。
   ///
   /// 每一种失败都会写日志。上游返回空、返回 HTML（被 WAF 拦）、返回非 JSON
@@ -268,13 +307,17 @@ class DeepSeekApi {
     Map<String, dynamic>? body,
     Map<String, String>? query,
   }) async {
-    final uri = Uri.parse('${ApiConfig.baseUrl}$path')
-        .replace(queryParameters: query);
+    // path 既可能是站内相对路径，也可能是带主机的完整地址（账号令牌那组）。
+    final base = path.startsWith('http') ? path : '${ApiConfig.baseUrl}$path';
+    final uri = Uri.parse(base).replace(queryParameters: query);
+    // 账号令牌那组接口在 chat 域，凭证不被接受时只报错，不能把用户踢下线。
+    final accountHost = Uri.parse(ApiConfig.accountBaseUrl).host;
+    final authGuard = uri.host != accountHost;
     final stopwatch = Stopwatch()..start();
     http.Response response;
     try {
-      response = await _execute(uri, method, body)
-          .timeout(ApiConfig.requestTimeout);
+      response =
+          await _execute(uri, method, body).timeout(ApiConfig.requestTimeout);
     } on http.ClientException catch (e) {
       appLog.error('API', '$method $path 连接失败', e.message);
       throw ApiException(ApiCodes.noConnection, '无法连接 DeepSeek：${e.message}');
@@ -290,17 +333,17 @@ class DeepSeekApi {
     // 空响应：网关 502 常见，直接说清楚，别让 JSON 解析抛原始异常。
     if (response.bodyBytes.isEmpty) {
       appLog.warn('API', '$method $path 返回空响应（HTTP $status）');
-      throw const ApiException(
-          ApiCodes.badResponse, '服务器返回了空内容，请稍后重试');
+      throw const ApiException(ApiCodes.badResponse, '服务器返回了空内容，请稍后重试');
     }
 
-    _checkHttpStatus(status);
+    _checkHttpStatus(status, authGuard: authGuard);
 
     final text = utf8.decode(response.bodyBytes, allowMalformed: true);
     final head = text.trimLeft();
     if (head.startsWith('<')) {
       // 返回 HTML 基本只有两种可能：被风控拦到验证页，或接口路径已经变了。
-      final snippet = text.substring(0, math.min(180, text.length))
+      final snippet = text
+          .substring(0, math.min(180, text.length))
           .replaceAll(RegExp(r'\s+'), ' ');
       appLog.error('API', '$method $path 返回 HTML 而不是 JSON', snippet);
       throw const ApiException(
@@ -314,7 +357,10 @@ class DeepSeekApi {
     }
 
     final payload = _decodeJson(response.bodyBytes, path: path);
-    return (data: _unwrap(payload), headers: response.headers);
+    return (
+      data: _unwrap(payload, authGuard: authGuard),
+      headers: response.headers
+    );
   }
 
   Future<http.Response> _execute(
@@ -322,7 +368,7 @@ class DeepSeekApi {
     String method,
     Map<String, dynamic>? body,
   ) {
-    final headers = _headers;
+    final headers = _headersFor(uri);
     final encodedBody = jsonEncode(body ?? {});
     switch (method) {
       case 'POST':
@@ -342,17 +388,20 @@ class DeepSeekApi {
     return ApiException(ApiCodes.network, '网络错误：$error');
   }
 
-  void _checkHttpStatus(int status) {
+  void _checkHttpStatus(int status, {bool authGuard = true}) {
     if (status == HttpStatus.unauthorized) {
-      _token = null;
-      appLog.warn('API', '凭证失效（HTTP 401），退回登录页');
-      onAuthExpired?.call();
-      throw const ApiException(
-        ApiCodes.invalidToken, '登录凭证无效或已过期，请重新登录');
+      if (authGuard) {
+        _token = null;
+        appLog.warn('API', '凭证失效（HTTP 401），退回登录页');
+        onAuthExpired?.call();
+        throw const ApiException(ApiCodes.invalidToken, '登录凭证无效或已过期，请重新登录');
+      }
+      appLog.warn('API', '账号接口拒绝了当前凭证（HTTP 401）');
+      throw const ApiException(ApiCodes.invalidToken, '账号接口不认当前凭证，请重新登录后再试');
     }
     if (status == HttpStatus.tooManyRequests) {
       throw const ApiException(
-        HttpStatus.tooManyRequests, '请求过于频繁或当前网络被风控，请稍后重试');
+          HttpStatus.tooManyRequests, '请求过于频繁或当前网络被风控，请稍后重试');
     }
     if (status >= HttpStatus.serverError) {
       throw ApiException(status, 'DeepSeek 服务暂时不可用（HTTP $status）');
@@ -364,7 +413,8 @@ class DeepSeekApi {
     try {
       return jsonDecode(text);
     } catch (e) {
-      final snippet = text.substring(0, math.min(200, text.length))
+      final snippet = text
+          .substring(0, math.min(200, text.length))
           .replaceAll(RegExp(r'\s+'), ' ');
       appLog.error('API', '上游返回非 JSON：$path', '${e.runtimeType}: $snippet');
       throw const ApiException(ApiCodes.badResponse, '上游返回非 JSON，请稍后重试');
@@ -372,7 +422,7 @@ class DeepSeekApi {
   }
 
   /// 拆 {code,msg,data:{biz_code,biz_msg,biz_data}} 三层外壳。
-  dynamic _unwrap(dynamic payload) {
+  dynamic _unwrap(dynamic payload, {bool authGuard = true}) {
     if (payload is! Map) {
       throw const ApiException(ApiCodes.badResponse, '上游返回格式异常');
     }
@@ -381,12 +431,16 @@ class DeepSeekApi {
     if (gatewayCode != ApiCodes.success) {
       if (gatewayCode == ApiCodes.invalidToken ||
           gatewayCode == ApiCodes.missingToken) {
-        _token = null;
-        onAuthExpired?.call();
-        throw const ApiException(ApiCodes.invalidToken, '登录凭证无效或已过期');
+        if (authGuard) {
+          _token = null;
+          onAuthExpired?.call();
+          throw const ApiException(ApiCodes.invalidToken, '登录凭证无效或已过期');
+        }
+        throw const ApiException(
+            ApiCodes.invalidToken, '账号服务不认当前凭证，请重新登录后再试');
       }
-      throw ApiException(gatewayCode,
-          '${payload['msg'] ?? '网关错误 $gatewayCode'}');
+      throw ApiException(
+          gatewayCode, '${payload['msg'] ?? '网关错误 $gatewayCode'}');
     }
 
     final data = payload['data'];
@@ -399,9 +453,8 @@ class DeepSeekApi {
     return data['biz_data'] ?? data;
   }
 
-  int _asCode(dynamic value) => value is int
-      ? value
-      : (int.tryParse('$value') ?? ApiCodes.clientUnknown);
+  int _asCode(dynamic value) =>
+      value is int ? value : (int.tryParse('$value') ?? ApiCodes.clientUnknown);
 
   static double _toNum(dynamic value) =>
       value is num ? value.toDouble() : (double.tryParse('$value') ?? 0.0);
@@ -497,15 +550,18 @@ class DeepSeekApi {
   Future<UserProfile> fetchCurrentUser() async {
     final data = await _send(ApiConfig.currentUser);
     final map = data is Map ? data : <String, dynamic>{};
-    final phone = '${map['mobile'] ?? map['mobile_number'] ?? map['phone'] ?? ''}';
+    final phone =
+        '${map['mobile'] ?? map['mobile_number'] ?? map['phone'] ?? ''}';
     final profile = map['id_profile'];
-    final nickname = map['nickname'] ?? map['name'] ??
+    final nickname = map['nickname'] ??
+        map['name'] ??
         (profile is Map ? profile['name'] ?? '' : '');
 
     // 实名以 identity_verification_id 为准，不能用 verified 之类的猜测字段。
     // 只要这个 id 存在就认定已实名；详情接口失败也不能把状态改回未实名。
     final verificationId = map['identity_verification_id'];
-    final verified = verificationId != null && '$verificationId'.isNotEmpty &&
+    final verified = verificationId != null &&
+        '$verificationId'.isNotEmpty &&
         '$verificationId' != 'null';
 
     String realName = '';
@@ -609,9 +665,12 @@ class DeepSeekApi {
       for (final group in series) {
         final id = group.trackingId.isNotEmpty
             ? group.trackingId
-            : (group.keyName.isNotEmpty ? 'name:${group.keyName}' : 'untracked');
+            : (group.keyName.isNotEmpty
+                ? 'name:${group.keyName}'
+                : 'untracked');
         buckets.putIfAbsent(id, () => []).addAll(group.points);
-        if (group.keyName.isNotEmpty) names.putIfAbsent(id, () => group.keyName);
+        if (group.keyName.isNotEmpty)
+          names.putIfAbsent(id, () => group.keyName);
         final models = modelsByKey.putIfAbsent(id, () => []);
         for (final model in group.models) {
           if (model.isNotEmpty && !models.contains(model)) models.add(model);
@@ -684,7 +743,13 @@ class DeepSeekApi {
           add(item);
         }
       } else if (value is Map) {
-        for (final key in const ['name', 'label', 'model', 'model_name', 'id']) {
+        for (final key in const [
+          'name',
+          'label',
+          'model',
+          'model_name',
+          'id'
+        ]) {
           final candidate = value[key];
           if (candidate is String && candidate.isNotEmpty) {
             add(candidate);
@@ -704,15 +769,18 @@ class DeepSeekApi {
       final data = await _send(ApiConfig.usageByKeyAmount, query: query);
       final bizData = _bizMap(data);
       if (bizData == null) {
-        return (series: const <KeyUsageGroup>[], models: const <String>[], failed: true);
+        return (
+          series: const <KeyUsageGroup>[],
+          models: const <String>[],
+          failed: true
+        );
       }
       final result = <KeyUsageGroup>[];
       for (final series in (bizData['series'] ?? [])) {
         if (series is! Map) continue;
         final keyInfo = series['api_key'];
-        final trackingId = keyInfo is Map
-            ? '${keyInfo['tracking_id'] ?? ''}'
-            : '';
+        final trackingId =
+            keyInfo is Map ? '${keyInfo['tracking_id'] ?? ''}' : '';
         final keyName = keyInfo is Map ? '${keyInfo['name'] ?? ''}' : '';
         final modelName = _seriesModel(series);
         final points = <KeyUsagePoint>[];
@@ -752,7 +820,11 @@ class DeepSeekApi {
         failed: false,
       );
     } on ApiException {
-      return (series: const <KeyUsageGroup>[], models: const <String>[], failed: true);
+      return (
+        series: const <KeyUsageGroup>[],
+        models: const <String>[],
+        failed: true
+      );
     }
   }
 
@@ -764,7 +836,11 @@ class DeepSeekApi {
       final data = await _send(ApiConfig.usageByKeyCost, query: query);
       final bizData = _bizMap(data);
       if (bizData == null) {
-        return (series: const <KeyUsageGroup>[], models: const <String>[], failed: true);
+        return (
+          series: const <KeyUsageGroup>[],
+          models: const <String>[],
+          failed: true
+        );
       }
       final result = <KeyUsageGroup>[];
       for (final currencyBlock in (bizData['data'] ?? [])) {
@@ -772,9 +848,8 @@ class DeepSeekApi {
         for (final series in (currencyBlock['series'] ?? [])) {
           if (series is! Map) continue;
           final keyInfo = series['api_key'];
-          final trackingId = keyInfo is Map
-              ? '${keyInfo['tracking_id'] ?? ''}'
-              : '';
+          final trackingId =
+              keyInfo is Map ? '${keyInfo['tracking_id'] ?? ''}' : '';
           final keyName = keyInfo is Map ? '${keyInfo['name'] ?? ''}' : '';
           final modelName = _seriesModel(series);
           final points = <KeyUsagePoint>[];
@@ -805,7 +880,11 @@ class DeepSeekApi {
         failed: false,
       );
     } on ApiException {
-      return (series: const <KeyUsageGroup>[], models: const <String>[], failed: true);
+      return (
+        series: const <KeyUsageGroup>[],
+        models: const <String>[],
+        failed: true
+      );
     }
   }
 
@@ -820,8 +899,10 @@ class DeepSeekApi {
       final label = item['label'];
       // 官方不同端返回的 os 值格式不一致（枚举、数字、完整名称都见过），
       // 原样记一条日志，界面上认不出时能据此补充映射。
-      appLog.info('Devices', '设备 ${item['device_name'] ?? '?'} 的 os 原始值：'
-          '${item['os'] ?? '(空)'}');
+      appLog.info(
+          'Devices',
+          '设备 ${item['device_name'] ?? '?'} 的 os 原始值：'
+              '${item['os'] ?? '(空)'}');
       devices.add(LoginDevice(
         tokenId: '${item['token_id'] ?? ''}',
         name: '${item['device_name'] ?? ''}',
@@ -845,8 +926,18 @@ class DeepSeekApi {
   }
 
   /// 登出所有设备：官方设置页的同一个动作，成功后本机凭证也一起失效。
+  ///
+  /// 账号令牌服务在 chat 域，但平台域也有一个同名入口，
+  /// 万一 chat 域不认这份凭证就换一个再试，别让退出直接卡住。
   Future<void> logoutAllSessions() async {
-    await _send(ApiConfig.logoutAllSessions, method: 'POST', body: const {});
+    try {
+      await _send(ApiConfig.logoutAllSessions, method: 'POST', body: const {});
+    } on ApiException catch (e) {
+      if (e.code != ApiCodes.invalidToken) rethrow;
+      appLog.warn('Devices', 'chat 域登出未通过，改走平台域重试');
+      await _send(ApiConfig.platformLogoutAllSessions,
+          method: 'POST', body: const {});
+    }
   }
 
   Future<List<ApiKeyInfo>> fetchApiKeys() async {
@@ -864,13 +955,13 @@ class DeepSeekApi {
       result.add(ApiKeyInfo(
         sensitiveId: '${item['sensitive_id'] ?? item['id'] ?? ''}',
         name: '${item['name'] ?? ''}',
-        masked: '${item['redacted_key'] ?? item['key'] ?? item['prefix'] ?? ''}',
+        masked:
+            '${item['redacted_key'] ?? item['key'] ?? item['prefix'] ?? ''}',
         createdAt: _formatTimestamp(rawCreated),
         createdAtMs: createdMs,
         // 官方把字面量 "null" 视作无 tracking_id。
-        trackingId: (tracking == null || '$tracking' == 'null')
-            ? ''
-            : '$tracking',
+        trackingId:
+            (tracking == null || '$tracking' == 'null') ? '' : '$tracking',
       ));
     }
     return result;

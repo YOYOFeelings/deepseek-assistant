@@ -19,7 +19,10 @@ class AppConstants {
   static const String terminalWeb = 'WEB';
   static const String terminalWap = 'WAP';
   static const List<String> supportedPayMethods = [
-    payWechat, payAlipay, 'ALIPAY_WAP', 'CMB_UNIONPAY',
+    payWechat,
+    payAlipay,
+    'ALIPAY_WAP',
+    'CMB_UNIONPAY',
   ];
 
   // 本地存储键

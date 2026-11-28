@@ -135,7 +135,8 @@ class _DateRangeDialogState extends State<DateRangeDialog> {
               ),
               Text(
                 _rangeLabel(),
-                style: TextStyle(fontSize: 12.5, color: scheme.onSurfaceVariant),
+                style:
+                    TextStyle(fontSize: 12.5, color: scheme.onSurfaceVariant),
               ),
               const SizedBox(height: 8),
               _monthHeader(scheme),

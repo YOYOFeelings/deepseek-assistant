@@ -247,8 +247,8 @@ class _UpdateDialogState extends State<UpdateDialog> {
               const SizedBox(height: 14),
               Row(
                 children: [
-                  const Expanded(child: Text('下载线路',
-                      style: TextStyle(fontSize: 12.5))),
+                  const Expanded(
+                      child: Text('下载线路', style: TextStyle(fontSize: 12.5))),
                   TextButton.icon(
                     onPressed: _probing ? null : _probe,
                     icon: _probing
@@ -347,8 +347,7 @@ class _UpdateDialogState extends State<UpdateDialog> {
 
   Widget _downloadPanel(ColorScheme scheme) {
     final status = _status;
-    final fraction =
-        status == null ? 0.0 : status.fraction;
+    final fraction = status == null ? 0.0 : status.fraction;
     final downloaded = status?.downloadedBytes ?? 0;
     final total = status?.totalBytes ?? widget.info.apkSize;
     return Column(
@@ -379,8 +378,7 @@ class _UpdateDialogState extends State<UpdateDialog> {
             padding: const EdgeInsets.only(top: 6),
             child: Row(
               children: [
-                Icon(Icons.check_circle,
-                    size: 13, color: scheme.primary),
+                Icon(Icons.check_circle, size: 13, color: scheme.primary),
                 const SizedBox(width: 4),
                 const Text('下载完成，点「安装」继续', style: TextStyle(fontSize: 11.5)),
               ],

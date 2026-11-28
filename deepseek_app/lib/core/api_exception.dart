@@ -12,7 +12,8 @@ class ApiException implements Exception {
 
   const ApiException(this.code, this.message);
 
-  bool get isAuthExpired => code == ApiCodes.invalidToken ||
+  bool get isAuthExpired =>
+      code == ApiCodes.invalidToken ||
       code == ApiCodes.missingToken ||
       code == HttpStatus.unauthorized;
 

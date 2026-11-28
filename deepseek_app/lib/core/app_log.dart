@@ -40,8 +40,8 @@ class LogEntry {
       };
 
   factory LogEntry.fromJson(Map<String, dynamic> j) => LogEntry(
-        time: DateTime.fromMillisecondsSinceEpoch(
-            (j['t'] as num?)?.toInt() ?? 0),
+        time:
+            DateTime.fromMillisecondsSinceEpoch((j['t'] as num?)?.toInt() ?? 0),
         level: (j['l'] as String?) ?? 'INFO',
         tag: (j['g'] as String?) ?? '',
         message: (j['m'] as String?) ?? '',
@@ -82,8 +82,7 @@ class AppLog {
 
   List<LogEntry> get entries => List<LogEntry>.unmodifiable(_entries);
 
-  int get errorCount =>
-      _entries.where((e) => e.level == 'ERROR').length;
+  int get errorCount => _entries.where((e) => e.level == 'ERROR').length;
 
   Future<void> load() async {
     if (_loaded) return;
@@ -176,8 +175,8 @@ class AppLog {
   static void installGlobalHandlers() {
     final log = AppLog.instance;
     FlutterError.onError = (details) {
-      log.error('Flutter', details.exceptionAsString(),
-          details.stack?.toString());
+      log.error(
+          'Flutter', details.exceptionAsString(), details.stack?.toString());
       FlutterError.presentError(details);
     };
     PlatformDispatcher.instance.onError = (error, stack) {

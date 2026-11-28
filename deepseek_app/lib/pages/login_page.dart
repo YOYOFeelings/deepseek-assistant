@@ -15,6 +15,7 @@ import '../core/api_exception.dart';
 import '../core/app_log.dart';
 import '../core/service_locator.dart';
 import '../core/web_session.dart';
+import '../core/wechat_qr.dart';
 import '../widgets/skeleton.dart';
 
 /// 登录方式。
@@ -337,7 +338,8 @@ class _LoginPageState extends State<LoginPage>
                     LoginMode.wechat => FutureBuilder<void>(
                         future: _sessionReset,
                         builder: (context, snapshot) {
-                          if (snapshot.connectionState != ConnectionState.done) {
+                          if (snapshot.connectionState !=
+                              ConnectionState.done) {
                             return const Center(
                               child: M3Progress(size: 32, strokeWidth: 3),
                             );
@@ -582,8 +584,8 @@ class _LoginPageState extends State<LoginPage>
             ),
             const SizedBox(height: 12),
             Text(
-              '点「获取验证码」会在小窗里打开官方人机验证，'
-              '验证通过后官方会给你发短信；关掉小窗、把验证码填进来即可。',
+              '点「获取验证码」只会弹出人机验证，通过后短信直接发到你手机；'
+              '小窗会自动关闭，把收到的验证码填进来即可。',
               textAlign: TextAlign.center,
               style: TextStyle(
                 fontSize: 12,
@@ -620,8 +622,7 @@ class _LoginPageState extends State<LoginPage>
                 border: OutlineInputBorder(),
                 prefixIcon: Icon(Icons.person_outline),
               ),
-              validator: (v) =>
-                  (v ?? '').trim().isEmpty ? '请输入手机号或邮箱' : null,
+              validator: (v) => (v ?? '').trim().isEmpty ? '请输入手机号或邮箱' : null,
             ),
             const SizedBox(height: 16),
             TextFormField(
@@ -684,33 +685,20 @@ class _LoginPageState extends State<LoginPage>
 
   // ---------- 微信扫码 ----------
 
+  /// 二维码由 App 自己画，不整块塞一个网页。
+  ///
+  /// 官方手机版登录页不渲染微信扫码，所以只有把桌面版的二维码单独取回来，
+  /// 才能在自己的界面里显示得干净、尺寸也可控。
   Widget _buildWechatView(ColorScheme scheme) {
-    return Column(
-      children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(24, 4, 24, 8),
-          child: Text(
-            '用微信扫下方二维码，扫码确认后会自动登录',
-            textAlign: TextAlign.center,
-            style: TextStyle(fontSize: 12.5, color: scheme.onSurfaceVariant),
-          ),
-        ),
-        Expanded(
-          child: _WebLoginView(
-            url: ApiConfig.webSignInUrl,
-            onLoggedIn: widget.onLogin,
-            compact: true,
-          ),
-        ),
-      ],
-    );
+    return _WechatQrView(onLoggedIn: widget.onLogin);
   }
 }
 
-/// 小窗人机验证。
+/// 人机验证小窗。
 ///
-/// 尺寸刻意做小（不到整屏一半），只放官方登录页本身；
-/// 用户在里面填手机号、拖滑块，点发送后关掉即可。
+/// 只做人机验证这一件事：加载官方登录页后立刻填好手机号、点一次「发送验证码」，
+/// 等数美验证码卡片弹出来，再把页面其余部分全部隐藏，只留那张卡片。
+/// 验证通过后官方前端自己会发短信，这里通过拦截接口响应把结果带回原生。
 class _VerifyDialog extends StatefulWidget {
   final String phone;
 
@@ -722,90 +710,323 @@ class _VerifyDialog extends StatefulWidget {
 
 class _VerifyDialogState extends State<_VerifyDialog> {
   late final WebViewController _controller;
+  Timer? _watchdog;
+  Timer? _watchTimer;
+
   bool _loading = true;
+  bool _captchaShown = false;
+  bool _autoSent = false;
+  bool _sentSms = false;
+  bool _checking = false;
+  String? _error;
 
   @override
   void initState() {
     super.initState();
     _controller = WebViewController()
       ..setJavaScriptMode(JavaScriptMode.unrestricted)
-      ..setBackgroundColor(Colors.white)
+      ..setUserAgent(ApiConfig.webUserAgent)
+      ..setBackgroundColor(Colors.transparent)
+      ..addJavaScriptChannel('DsVerify', onMessageReceived: _onJsMessage)
       ..setNavigationDelegate(NavigationDelegate(
-        onPageFinished: (_) async {
+        onPageFinished: (_) {
           if (mounted) setState(() => _loading = false);
-          await _prefill();
+          _installHooks();
+          _prefillAndSend();
+        },
+        onWebResourceError: (e) {
+          if (e.errorCode == -3) return;
+          if (mounted) {
+            setState(() => _error = '页面加载失败（${e.errorCode}）');
+          }
         },
       ))
       ..loadRequest(Uri.parse(ApiConfig.webSignInUrl));
+
+    // 兜底：页面结构变了导致没找到弹窗时，把页面露出来让用户自己点。
+    _watchdog = Timer(const Duration(seconds: 15), () {
+      if (!mounted || _captchaShown) return;
+      _revealPage();
+      if (mounted) {
+        setState(() => _error = '没等到验证码弹窗，请直接在下面手动完成');
+      }
+    });
+    _watchCaptcha();
   }
 
-  /// 把手机号填进官方页面的输入框，并尝试切到手机号登录页签。
-  /// 失败无所谓，用户自己点两下也能到。
-  Future<void> _prefill() async {
-    final phone = widget.phone.replaceAll("'", '');
-    final script = '''
-(function(){
-  try {
-    var tabs = document.querySelectorAll('div,span,button,a');
-    for (var i = 0; i < tabs.length; i++) {
-      var t = (tabs[i].innerText || '').trim();
-      if (t === '手机号登录' || t === '验证码登录') { tabs[i].click(); break; }
+  @override
+  void dispose() {
+    _watchdog?.cancel();
+    _watchTimer?.cancel();
+    super.dispose();
+  }
+
+  void _onJsMessage(JavaScriptMessage message) {
+    Map<String, dynamic> data;
+    try {
+      data = jsonDecode(message.message) as Map<String, dynamic>;
+    } catch (_) {
+      return;
     }
-    setTimeout(function(){
-      var inputs = document.querySelectorAll('input');
-      for (var i = 0; i < inputs.length; i++) {
-        var el = inputs[i];
-        var type = (el.getAttribute('type') || 'text').toLowerCase();
-        if (type === 'tel' || type === 'number' || el.inputMode === 'numeric') {
-          var setter = Object.getOwnPropertyDescriptor(
-              window.HTMLInputElement.prototype, 'value').set;
-          setter.call(el, '$phone');
-          el.dispatchEvent(new Event('input', {bubbles: true}));
-          el.dispatchEvent(new Event('change', {bubbles: true}));
-          el.focus();
-          break;
+    switch (data['t']) {
+      case 'shown':
+        _watchdog?.cancel();
+        if (mounted && !_captchaShown) {
+          setState(() => _captchaShown = true);
         }
+        break;
+      case 'sms':
+        if (data['ok'] == true) {
+          _sentSms = true;
+          _watchTimer?.cancel();
+          appLog.info('Auth', '人机验证通过，官方已发出短信');
+          if (mounted) Navigator.pop(context, true);
+        } else {
+          appLog.warn('Auth', '短信发送失败：${data['msg'] ?? '未知原因'}');
+          if (mounted) {
+            setState(() => _error = '验证通过但短信没发出去：${data['msg'] ?? '请稍后重试'}');
+            _revealPage();
+          }
+        }
+        break;
+    }
+  }
+
+  /// 拦截发短信的接口响应，同时盯住验证码卡片的出现与消失。
+  Future<void> _installHooks() async {
+    const script = r"""
+(function(){
+  if (window.__dsVerifyHooked) return 'ok';
+  window.__dsVerifyHooked = true;
+
+  function post(obj){ try { DsVerify.postMessage(JSON.stringify(obj)); } catch(e){} }
+
+  function check(text){
+    try {
+      var j = JSON.parse(text);
+      var c = j && j.data ? j.data.biz_code : -1;
+      post({t:'sms', ok: c === 0, msg: (j && (j.msg || (j.data && j.data.biz_msg))) || ''});
+      return true;
+    } catch(e){ return false; }
+  }
+
+  var of = window.fetch;
+  if (of) {
+    window.fetch = function(){
+      var p = of.apply(this, arguments);
+      try {
+        var a = arguments[0];
+        var url = typeof a === 'string' ? a : ((a && a.url) || '');
+        if (url.indexOf('create_sms_verification_code') >= 0) {
+          p.then(function(r){ return r.clone().text(); })
+           .then(function(t){ if (!check(t)) post({t:'sms', ok:false, msg:'响应格式异常'}); })
+           .catch(function(){ post({t:'sms', ok:false, msg:'网络异常'}); });
+        }
+      } catch(e){}
+      return p;
+    };
+  }
+
+  var oo = XMLHttpRequest.prototype.open;
+  var os = XMLHttpRequest.prototype.send;
+  XMLHttpRequest.prototype.open = function(m, u){ this.__dsUrl = u; return oo.apply(this, arguments); };
+  XMLHttpRequest.prototype.send = function(){
+    var self = this;
+    try {
+      if (String(self.__dsUrl || '').indexOf('create_sms_verification_code') >= 0) {
+        self.addEventListener('load', function(){
+          if (!check(self.responseText)) post({t:'sms', ok:false, msg:'响应格式异常'});
+        });
       }
-    }, 600);
-  } catch (e) {}
+    } catch(e){}
+    return os.apply(this, arguments);
+  };
+
   return 'ok';
 })()
-''';
+""";
     try {
       await _controller.runJavaScript(script);
     } catch (e) {
-      appLog.warn('Login', '预填手机号失败', e);
+      appLog.warn('Login', '注入验证钩子失败', e);
     }
+  }
+
+  /// 填手机号 + 点一次「发送验证码」，把用户的两步操作省掉。
+  Future<void> _prefillAndSend() async {
+    if (_autoSent) return;
+    _autoSent = true;
+    final phone = widget.phone.replaceAll("'", '');
+    final script = """
+(function(){
+  var phone = '$phone';
+  function fire(el, v){
+    var setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+    setter.call(el, v);
+    el.dispatchEvent(new Event('input', {bubbles:true}));
+    el.dispatchEvent(new Event('change', {bubbles:true}));
+  }
+  function fill(){
+    var inputs = document.querySelectorAll('input');
+    for (var i = 0; i < inputs.length; i++) {
+      var t = (inputs[i].getAttribute('type') || '').toLowerCase();
+      if (t === 'tel' || t === 'number' || inputs[i].inputMode === 'numeric') {
+        fire(inputs[i], phone);
+        inputs[i].focus();
+        return true;
+      }
+    }
+    return false;
+  }
+  function send(){
+    // 外层容器上也挂着同一段文字，点它没有反应，所以优先点真正的按钮节点。
+    var nodes = document.querySelectorAll('button,.ds-button,[role=button]');
+    for (var i = nodes.length - 1; i >= 0; i--) {
+      var txt = (nodes[i].innerText || '').trim();
+      if (txt === '发送验证码' || txt === '获取验证码') { nodes[i].click(); return true; }
+    }
+    var all = document.querySelectorAll('span,div');
+    for (var j = all.length - 1; j >= 0; j--) {
+      var t = (all[j].innerText || '').trim();
+      if (t === '发送验证码' || t === '获取验证码') { all[j].click(); return true; }
+    }
+    return false;
+  }
+  if (!fill()) setTimeout(fill, 700);
+  setTimeout(fill, 1200);
+  setTimeout(function(){ if (!send()) setTimeout(send, 900); }, 1500);
+  return 'ok';
+})()
+""";
+    try {
+      await _controller.runJavaScript(script);
+    } catch (e) {
+      appLog.warn('Login', '自动填写手机号失败', e);
+    }
+  }
+
+  /// 盯住验证码卡片：出现就把页面其余部分藏掉，消失就把页面放回来。
+  void _watchCaptcha() {
+    _watchTimer?.cancel();
+    _watchTimer = Timer.periodic(const Duration(milliseconds: 350), (_) async {
+      if (!mounted || _checking) return;
+      _checking = true;
+      String state;
+      try {
+        state = (await _controller.runJavaScriptReturningResult(
+          "document.querySelector('.ds-modal-wrapper') ? '1' : ''",
+        ))
+            .toString();
+      } catch (_) {
+        _checking = false;
+        return;
+      }
+      _checking = false;
+      final present = state.contains('1');
+      if (present && !_captchaShown) {
+        _watchdog?.cancel();
+        await _hidePage();
+        if (mounted && !_captchaShown) {
+          setState(() => _captchaShown = true);
+        }
+      } else if (!present && _captchaShown && !_sentSms) {
+        // 用户点了卡片右上角的叉，把页面还回去，别留一片空白。
+        _captchaShown = false;
+        await _revealPage();
+        if (mounted) {
+          setState(() => _error = '验证已取消，可以下面手动完成');
+        }
+      }
+    });
+  }
+
+  /// 只留验证码卡片，背景交给原生弹窗。
+  Future<void> _hidePage() async {
+    const script = r"""
+(function(){
+  var wrap = document.querySelector('.ds-modal-wrapper');
+  if (!wrap) return '';
+  var kids = document.body.children;
+  for (var i = 0; i < kids.length; i++) {
+    var el = kids[i];
+    if (el === wrap || el.tagName === 'SCRIPT') continue;
+    el.style.display = 'none';
+  }
+  if (!document.getElementById('ds-hide-style')) {
+    var st = document.createElement('style');
+    st.id = 'ds-hide-style';
+    st.textContent =
+      'html,body{background:transparent!important;overflow:hidden!important}' +
+      '.ds-modal-overlay{display:none!important}' +
+      '.ds-modal{box-shadow:none!important;border-radius:16px!important;overflow:hidden!important}';
+    document.head.appendChild(st);
+  }
+  return 'ok';
+})()
+""";
+    try {
+      await _controller.runJavaScript(script);
+    } catch (_) {}
+    _watchdog?.cancel();
+  }
+
+  Future<void> _revealPage() async {
+    const script = r"""
+(function(){
+  var kids = document.body.children;
+  for (var i = 0; i < kids.length; i++) {
+    var el = kids[i];
+    if (el.tagName === 'SCRIPT') continue;
+    el.style.display = '';
+  }
+  var st = document.getElementById('ds-hide-style');
+  if (st) st.remove();
+  return 'ok';
+})()
+""";
+    try {
+      await _controller.runJavaScript(script);
+    } catch (_) {}
   }
 
   @override
   Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
     final size = MediaQuery.sizeOf(context);
+    final width = (size.width - 48).clamp(280.0, 372.0);
+    final height = (size.height * 0.52).clamp(320.0, 440.0);
     return Dialog(
-      insetPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 60),
+      backgroundColor: scheme.surface,
+      insetPadding: const EdgeInsets.symmetric(horizontal: 24, vertical: 40),
       clipBehavior: Clip.antiAlias,
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
       child: SizedBox(
-        width: size.width * 0.92,
-        height: size.height * 0.62,
+        width: width,
+        height: height,
         child: Column(
           children: [
             Padding(
-              padding: const EdgeInsets.fromLTRB(16, 10, 8, 6),
+              padding: const EdgeInsets.fromLTRB(16, 6, 4, 6),
               child: Row(
                 children: [
-                  const Icon(Icons.verified_user_outlined, size: 18),
+                  Icon(Icons.verified_user_outlined,
+                      size: 16, color: scheme.onSurfaceVariant),
                   const SizedBox(width: 8),
-                  const Expanded(
+                  Expanded(
                     child: Text(
-                      '完成人机验证',
-                      style: TextStyle(fontWeight: FontWeight.w600),
+                      '人机验证',
+                      style: TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
+                        color: scheme.onSurface,
+                      ),
                     ),
                   ),
                   IconButton(
                     onPressed: () => Navigator.pop(context, false),
-                    icon: const Icon(Icons.close, size: 20),
-                    tooltip: '关闭',
+                    icon: const Icon(Icons.close, size: 18),
+                    visualDensity: VisualDensity.compact,
+                    tooltip: '取消',
                   ),
                 ],
               ),
@@ -816,35 +1037,36 @@ class _VerifyDialogState extends State<_VerifyDialog> {
                 children: [
                   WebViewWidget(controller: _controller),
                   if (_loading)
-                    const ColoredBox(
-                      color: Colors.white,
-                      child: Center(
-                        child: M3Progress(size: 28, strokeWidth: 2.6),
+                    Positioned.fill(
+                      child: ColoredBox(
+                        color: scheme.surface,
+                        child: const Center(
+                          child: M3Progress(size: 24, strokeWidth: 2.6),
+                        ),
                       ),
                     ),
-                ],
-              ),
-            ),
-            const Divider(height: 1),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(12, 8, 12, 10),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: Text(
-                      '在这里填手机号、完成滑块并点「发送验证码」',
-                      style: TextStyle(
-                        fontSize: 11.5,
-                        height: 1.4,
-                        color: Theme.of(context).colorScheme.onSurfaceVariant,
+                  if (_error != null)
+                    Positioned(
+                      left: 8,
+                      right: 8,
+                      bottom: 8,
+                      child: Material(
+                        color: scheme.errorContainer,
+                        borderRadius: BorderRadius.circular(10),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 10, vertical: 8),
+                          child: Text(
+                            _error!,
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              height: 1.35,
+                              color: scheme.onErrorContainer,
+                            ),
+                          ),
+                        ),
                       ),
                     ),
-                  ),
-                  const SizedBox(width: 8),
-                  FilledButton(
-                    onPressed: () => Navigator.pop(context, true),
-                    child: const Text('我已发送'),
-                  ),
                 ],
               ),
             ),
@@ -859,12 +1081,10 @@ class _VerifyDialogState extends State<_VerifyDialog> {
 class _WebLoginView extends StatefulWidget {
   final String url;
   final VoidCallback onLoggedIn;
-  final bool compact;
 
   const _WebLoginView({
     required this.url,
     required this.onLoggedIn,
-    this.compact = false,
   });
 
   @override
@@ -886,6 +1106,7 @@ class _WebLoginViewState extends State<_WebLoginView> {
     super.initState();
     _controller = WebViewController()
       ..setJavaScriptMode(JavaScriptMode.unrestricted)
+      ..setUserAgent(ApiConfig.webUserAgent)
       ..setBackgroundColor(Colors.white)
       ..setNavigationDelegate(NavigationDelegate(
         onPageStarted: (_) => _safeSetState(() => _isLoading = true),
@@ -991,15 +1212,9 @@ class _WebLoginViewState extends State<_WebLoginView> {
     final scheme = Theme.of(context).colorScheme;
     return Column(
       children: [
-        if (!widget.compact)
+        if (_isLoading)
           LinearProgressIndicator(
-            value: _progress / 100,
-            color: scheme.primary,
-            backgroundColor: Colors.transparent,
-          )
-        else if (_isLoading)
-          LinearProgressIndicator(
-            value: _progress / 100,
+            value: _progress == 0 ? null : _progress / 100,
             color: scheme.primary,
             backgroundColor: Colors.transparent,
           ),
@@ -1036,6 +1251,356 @@ class _WebLoginViewState extends State<_WebLoginView> {
             ),
           ),
       ],
+    );
+  }
+}
+
+/// 微信扫码登录：二维码、扫码状态全部由 App 自己渲染。
+///
+/// 官方手机版页面没有这一块，桌面版才有；所以这里直接走同一套协议：
+/// 取 uuid → 画二维码 → 长轮询扫码进度 → 拿到 code 后让内嵌网页完成换票。
+/// 中间不展示任何网页，用户看到的只有一张自己的二维码卡片。
+class _WechatQrView extends StatefulWidget {
+  final VoidCallback onLoggedIn;
+
+  const _WechatQrView({required this.onLoggedIn});
+
+  @override
+  State<_WechatQrView> createState() => _WechatQrViewState();
+}
+
+class _WechatQrViewState extends State<_WechatQrView> {
+  WechatQrSession? _session;
+  Uint8List? _qr;
+  bool _loading = true;
+  String? _error;
+  WechatScanStatus _status = WechatScanStatus.waiting;
+  bool _exchanging = false;
+  bool _readingToken = false;
+  int _pollGeneration = 0;
+
+  WebViewController? _exchangeController;
+  Timer? _tokenTimer;
+  int _tokenTicks = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    _restart();
+  }
+
+  @override
+  void dispose() {
+    _pollGeneration++;
+    _tokenTimer?.cancel();
+    _session?.dispose();
+    super.dispose();
+  }
+
+  Future<void> _restart() async {
+    _pollGeneration++;
+    _tokenTimer?.cancel();
+    _session?.dispose();
+    _session = null;
+    if (mounted) {
+      setState(() {
+        _loading = true;
+        _error = null;
+        _status = WechatScanStatus.waiting;
+        _qr = null;
+        _exchanging = false;
+      });
+    }
+    final generation = _pollGeneration;
+    final session = WechatQrSession();
+    _session = session;
+    final ok = await session.open();
+    if (!mounted || generation != _pollGeneration) return;
+    if (!ok) {
+      setState(() {
+        _loading = false;
+        _error = '二维码生成失败，请检查网络后重试';
+      });
+      return;
+    }
+    final image = await session.loadImage();
+    if (!mounted || generation != _pollGeneration) return;
+    setState(() {
+      _loading = false;
+      _qr = image;
+      _error = image == null ? '二维码图片加载失败，点刷新重试' : null;
+    });
+    if (image != null) _pollLoop(generation);
+  }
+
+  Future<void> _pollLoop(int generation) async {
+    while (mounted && generation == _pollGeneration && !_exchanging) {
+      final session = _session;
+      if (session == null) return;
+      final event = await session.poll();
+      if (!mounted || generation != _pollGeneration) return;
+      switch (event.status) {
+        case WechatScanStatus.confirmed:
+          setState(() => _status = WechatScanStatus.confirmed);
+          _exchange();
+          return;
+        case WechatScanStatus.expired:
+        case WechatScanStatus.canceled:
+          setState(() => _status = event.status);
+          return;
+        case WechatScanStatus.scanned:
+          if (_status != WechatScanStatus.scanned) {
+            setState(() => _status = WechatScanStatus.scanned);
+          }
+          break;
+        case WechatScanStatus.waiting:
+          break;
+      }
+    }
+  }
+
+  /// 扫码确认后：在不可见的网页里走官方回调，把登录态换回来。
+  void _exchange() {
+    final session = _session;
+    if (session == null || session.code == null) {
+      _restart();
+      return;
+    }
+    setState(() => _exchanging = true);
+    _exchangeController = WebViewController()
+      ..setJavaScriptMode(JavaScriptMode.unrestricted)
+      ..setUserAgent(ApiConfig.webUserAgent)
+      ..setBackgroundColor(const Color(0xFF000000))
+      ..loadRequest(session.callbackUri);
+    _tokenTicks = 0;
+    _tokenTimer?.cancel();
+    _tokenTimer = Timer.periodic(
+      const Duration(milliseconds: 1200),
+      (_) => _readToken(),
+    );
+  }
+
+  Future<void> _readToken() async {
+    if (_readingToken) return;
+    _readingToken = true;
+    _tokenTicks++;
+    try {
+      if (_tokenTicks > 22) {
+        _tokenTimer?.cancel();
+        if (mounted) {
+          setState(() {
+            _exchanging = false;
+            _error = '扫码成功但没换到登录态，请重试或用网页登录';
+            _status = WechatScanStatus.expired;
+          });
+        }
+        return;
+      }
+      final controller = _exchangeController;
+      if (controller == null) return;
+      final token = await _readWebToken(controller);
+      if (token == null) return;
+      _tokenTimer?.cancel();
+      await deepSeekApi.login(token);
+      appLog.info('Auth', '微信扫码登录成功');
+      if (mounted) widget.onLoggedIn();
+    } on ApiException catch (e) {
+      appLog.warn('Auth', '微信凭证校验失败：${e.message}');
+    } catch (_) {
+      // 页面还没加载完就读不到，继续轮询。
+    } finally {
+      _readingToken = false;
+    }
+  }
+
+  Future<String?> _readWebToken(WebViewController controller) async {
+    const script = r'''
+(function(){
+  var keys = ['userToken','deepseek_session'];
+  for (var i = 0; i < keys.length; i++) {
+    var raw = localStorage.getItem(keys[i]);
+    if (!raw) continue;
+    try {
+      var obj = JSON.parse(raw);
+      if (obj && typeof obj === 'object' && obj.value) return obj.value;
+      if (typeof obj === 'string' && obj.length > 20) return obj;
+    } catch (e) {
+      if (raw.length > 20) return raw;
+    }
+  }
+  return '';
+})()
+''';
+    try {
+      final result = await controller.runJavaScriptReturningResult(script);
+      var value = result.toString().trim();
+      if (value.startsWith('"') && value.endsWith('"') && value.length > 2) {
+        try {
+          value = jsonDecode(value) as String;
+        } catch (_) {
+          value = value.substring(1, value.length - 1);
+        }
+      }
+      return value.isEmpty ? null : value;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  String get _statusText => _loading
+      ? '正在获取二维码…'
+      : switch (_status) {
+          WechatScanStatus.waiting => '打开微信扫一扫，扫描上方二维码',
+          WechatScanStatus.scanned => '已扫码，请在手机上点「确认登录」',
+          WechatScanStatus.confirmed => '已确认，正在登录…',
+          WechatScanStatus.expired => '二维码已过期',
+          WechatScanStatus.canceled => '已取消登录',
+        };
+
+  Color _statusColor(ColorScheme scheme) => switch (_status) {
+        WechatScanStatus.scanned ||
+        WechatScanStatus.confirmed =>
+          scheme.primary,
+        WechatScanStatus.expired || WechatScanStatus.canceled => scheme.error,
+        WechatScanStatus.waiting => scheme.onSurfaceVariant,
+      };
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final expired = _status == WechatScanStatus.expired ||
+        _status == WechatScanStatus.canceled;
+    return SingleChildScrollView(
+      padding: const EdgeInsets.fromLTRB(24, 8, 24, 24),
+      child: Column(
+        children: [
+          const SizedBox(height: 8),
+          AnimatedSwitcher(
+            duration: const Duration(milliseconds: 260),
+            switchInCurve: Curves.easeOutCubic,
+            child: Container(
+              key: ValueKey('${_session?.uuid}-$expired'),
+              width: 236,
+              height: 236,
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(
+                color: Colors.white,
+                borderRadius: BorderRadius.circular(18),
+                boxShadow: [
+                  BoxShadow(
+                    color: Colors.black.withValues(alpha: 0.06),
+                    blurRadius: 18,
+                    offset: const Offset(0, 6),
+                  ),
+                ],
+              ),
+              child: Stack(
+                children: [
+                  Positioned.fill(
+                    child: _qr == null
+                        ? const Center(
+                            child: ShimmerBlock(
+                                width: 176, height: 176, radius: 10),
+                          )
+                        : Image.memory(
+                            _qr!,
+                            fit: BoxFit.contain,
+                            gaplessPlayback: true,
+                            filterQuality: FilterQuality.medium,
+                          ),
+                  ),
+                  if (expired || _exchanging)
+                    Positioned.fill(
+                      child: DecoratedBox(
+                        decoration: BoxDecoration(
+                          color: Colors.white.withValues(alpha: 0.94),
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        child: Center(
+                          child: _exchanging
+                              ? const M3Progress(size: 26, strokeWidth: 2.6)
+                              : TextButton.icon(
+                                  onPressed: _restart,
+                                  icon: const Icon(Icons.refresh, size: 18),
+                                  label: const Text('刷新二维码'),
+                                ),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 18),
+          AnimatedSwitcher(
+            duration: const Duration(milliseconds: 200),
+            child: Row(
+              key: ValueKey(_statusText),
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Icon(
+                  switch (_status) {
+                    WechatScanStatus.scanned => Icons.check_circle_outline,
+                    WechatScanStatus.confirmed => Icons.autorenew,
+                    WechatScanStatus.expired => Icons.error_outline,
+                    WechatScanStatus.canceled => Icons.cancel_outlined,
+                    WechatScanStatus.waiting => Icons.qr_code_scanner,
+                  },
+                  size: 15,
+                  color: _statusColor(scheme),
+                ),
+                const SizedBox(width: 6),
+                Flexible(
+                  child: Text(
+                    _statusText,
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      color: _statusColor(scheme),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          if (_error != null) ...[
+            const SizedBox(height: 12),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(
+                color: scheme.errorContainer,
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: Text(
+                _error!,
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  fontSize: 11.5,
+                  height: 1.45,
+                  color: scheme.onErrorContainer,
+                ),
+              ),
+            ),
+          ],
+          const SizedBox(height: 16),
+          Text(
+            '二维码来自微信开放平台，与电脑端扫码登录是同一个入口。',
+            textAlign: TextAlign.center,
+            style: TextStyle(
+              fontSize: 11.5,
+              height: 1.5,
+              color: scheme.onSurfaceVariant,
+            ),
+          ),
+          if (_exchangeController != null)
+            // 换票用的网页不展示给用户，只保留 1×1 的渲染区域让脚本能跑。
+            SizedBox(
+              width: 1,
+              height: 1,
+              child: WebViewWidget(controller: _exchangeController!),
+            ),
+        ],
+      ),
     );
   }
 }

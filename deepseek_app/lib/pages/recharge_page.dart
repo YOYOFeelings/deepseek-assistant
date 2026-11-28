@@ -121,8 +121,7 @@ class _RechargePageState extends State<RechargePage> {
               ButtonSegment(value: true, label: Text('自定义金额')),
             ],
             selected: {_useCustomAmount},
-            onSelectionChanged: (selection) =>
-                _setCustomMode(selection.first),
+            onSelectionChanged: (selection) => _setCustomMode(selection.first),
           ),
           const SizedBox(height: 14),
           AnimatedSwitcher(
@@ -232,13 +231,15 @@ class _RechargePageState extends State<RechargePage> {
               ),
               const SizedBox(height: 12),
               Row(children: [
-                Expanded(child: OutlinedButton.icon(
+                Expanded(
+                    child: OutlinedButton.icon(
                   onPressed: () => _copyToClipboard(order.payUrl),
                   icon: const Icon(Icons.copy),
                   label: const Text('复制链接'),
                 )),
                 const SizedBox(width: 12),
-                Expanded(child: FilledButton.icon(
+                Expanded(
+                    child: FilledButton.icon(
                   onPressed: () => _openLink(order.payUrl),
                   icon: const Icon(Icons.open_in_browser),
                   label: const Text('打开链接'),
@@ -249,7 +250,9 @@ class _RechargePageState extends State<RechargePage> {
             Text(
               '二维码 15 分钟内有效 · 支付完成后余额自动刷新',
               textAlign: TextAlign.center,
-              style: Theme.of(context).textTheme.bodySmall
+              style: Theme.of(context)
+                  .textTheme
+                  .bodySmall
                   ?.copyWith(color: colorScheme.onSurfaceVariant),
             ),
           ]),

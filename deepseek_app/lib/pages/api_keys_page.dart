@@ -101,8 +101,8 @@ class _ApiKeysPageState extends State<ApiKeysPage> {
             border: OutlineInputBorder(),
             floatingLabelBehavior: FloatingLabelBehavior.auto,
           ),
-          onSubmitted: (value) =>
-              Navigator.pop(ctx, value.trim().isEmpty ? 'new-key' : value.trim()),
+          onSubmitted: (value) => Navigator.pop(
+              ctx, value.trim().isEmpty ? 'new-key' : value.trim()),
         ),
         actions: [
           TextButton(
@@ -112,7 +112,9 @@ class _ApiKeysPageState extends State<ApiKeysPage> {
           FilledButton(
             onPressed: () => Navigator.pop(
               ctx,
-              controller.text.trim().isEmpty ? 'new-key' : controller.text.trim(),
+              controller.text.trim().isEmpty
+                  ? 'new-key'
+                  : controller.text.trim(),
             ),
             child: const Text('创建'),
           ),

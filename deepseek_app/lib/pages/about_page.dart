@@ -274,7 +274,8 @@ class _AboutPageState extends State<AboutPage> {
                   context,
                   icon: Icons.people_outline,
                   label: '贡献指南',
-                  onTap: () => _open('${Provenance.repository}/blob/main/CONTRIBUTING.md'),
+                  onTap: () => _open(
+                      '${Provenance.repository}/blob/main/CONTRIBUTING.md'),
                 ),
               ],
             ),
@@ -344,7 +345,8 @@ class _AboutPageState extends State<AboutPage> {
                 if (stats != null)
                   Text(
                     '共 ${contributors.length} 人',
-                    style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
+                    style:
+                        TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
                   ),
               ],
             ),
@@ -407,7 +409,8 @@ class _AboutPageState extends State<AboutPage> {
       children: [
         Row(
           children: [
-            Icon(Icons.cloud_off_outlined, size: 18, color: scheme.onSurfaceVariant),
+            Icon(Icons.cloud_off_outlined,
+                size: 18, color: scheme.onSurfaceVariant),
             const SizedBox(width: 8),
             Expanded(
               child: Text(
@@ -542,7 +545,8 @@ class _AboutPageState extends State<AboutPage> {
           children: [
             Row(
               children: [
-                Icon(Icons.handshake_outlined, size: 20, color: scheme.onSurface),
+                Icon(Icons.handshake_outlined,
+                    size: 20, color: scheme.onSurface),
                 const SizedBox(width: 8),
                 Text('维护状态', style: Theme.of(context).textTheme.titleSmall),
               ],

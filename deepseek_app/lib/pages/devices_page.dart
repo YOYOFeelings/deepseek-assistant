@@ -141,7 +141,8 @@ class _DevicesPageState extends State<DevicesPage> {
     setState(() => _loggingOutAll = true);
     try {
       await deepSeekApi.logoutAllSessions();
-      await Future.wait([deepSeekApi.logout(), dataCache.clear(), WebSession.clear()]);
+      await Future.wait(
+          [deepSeekApi.logout(), dataCache.clear(), WebSession.clear()]);
       if (!mounted) return;
       Navigator.of(context).popUntil((route) => route.isFirst);
       widget.onLoggedOut();
@@ -156,7 +157,8 @@ class _DevicesPageState extends State<DevicesPage> {
 
   void _toast(String message) {
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
+    ScaffoldMessenger.of(context)
+        .showSnackBar(SnackBar(content: Text(message)));
   }
 
   @override
@@ -166,7 +168,8 @@ class _DevicesPageState extends State<DevicesPage> {
         title: const Text('登录设备'),
         actions: [
           IconButton(
-            onPressed: _isLoading ? null : () => _load(silent: _devices.isNotEmpty),
+            onPressed:
+                _isLoading ? null : () => _load(silent: _devices.isNotEmpty),
             icon: const Icon(Icons.refresh),
             tooltip: '刷新',
           ),
@@ -317,7 +320,8 @@ class _DevicesPageState extends State<DevicesPage> {
                   Text(
                     [
                       device.osLabel,
-                      if (device.createdAt.isNotEmpty) '登录于 ${device.createdAt}',
+                      if (device.createdAt.isNotEmpty)
+                        '登录于 ${device.createdAt}',
                     ].join(' · '),
                     style: TextStyle(
                       fontSize: 12,
