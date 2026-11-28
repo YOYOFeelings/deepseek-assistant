@@ -591,18 +591,50 @@ class DeepSeekApi {
       },
     );
     final map = data is Map ? data : <String, dynamic>{};
-    final keyData = map['api_key'] is Map ? map['api_key'] : {};
-    // 完整明文 key 可能直接在响应里，也可能嵌套在 api_key 下，做兼容。
-    final fullKey = map['key'] ??
-        keyData['key'] ??
-        keyData['plain_key'] ??
-        map['plain_key'] ??
-        '';
+    // 官方前端创建成功后直接把响应的 api_key.sensitive_id 拿去展示和复制
+    // （fc 组件里 g(o.sensitiveId) 存进展示态），说明创建响应中的
+    // sensitive_id 就是完整明文 Key；列表接口里的同名字段则是脱敏值。
+    // 这里以 sensitive_id 为主，其余字段仅作兼容兜底。
+    final rawKey = map['api_key'] ?? map['apiKey'];
+    final keyData = rawKey is Map ? rawKey : const <String, dynamic>{};
+    final candidate = _pickText([
+      keyData['sensitive_id'],
+      keyData['sensitiveId'],
+      map['sensitive_id'],
+      map['sensitiveId'],
+      keyData['key'],
+      keyData['plain_key'],
+      map['key'],
+      map['plain_key'],
+    ]);
+    final fullKey = _looksLikeFullKey(candidate) ? candidate : '';
     return CreatedApiKey(
-      sensitiveId: '${keyData['sensitive_id'] ?? map['sensitive_id'] ?? ''}',
-      name: '${keyData['name'] ?? name}',
-      fullKey: fullKey is String ? fullKey : '$fullKey',
+      sensitiveId: candidate.isNotEmpty
+          ? candidate
+          : '${keyData['sensitive_id'] ?? map['sensitive_id'] ?? ''}',
+      name: '${keyData['name'] ?? map['name'] ?? name}',
+      fullKey: fullKey,
     );
+  }
+
+  /// 取第一个非空字符串，用于兼容不同版本的字段命名。
+  static String _pickText(List<dynamic> candidates) {
+    for (final value in candidates) {
+      if (value is String && value.trim().isNotEmpty) return value.trim();
+    }
+    return '';
+  }
+
+  /// 判断是否是可直接使用的完整 Key。
+  ///
+  /// 平台返回的脱敏值通常形如 `sk-****abcd`，长度偏短且含星号。
+  /// 这里只接受形似完整 Key 的字符串：宁可提示"没拿到明文"，
+  /// 也不把一个残缺值交给用户，免得粘贴进代码后白白 401。
+  static bool _looksLikeFullKey(String value) {
+    if (value.length < 24) return false;
+    if (!value.startsWith('sk-')) return false;
+    if (value.contains('*')) return false;
+    return true;
   }
 
   /// 删除 Key。payload 严格对齐官方前端 fg() 的 delete 分支：

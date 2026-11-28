@@ -5,7 +5,9 @@
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:url_launcher/url_launcher.dart';
 
+import '../api/deepseek_api.dart';
 import '../core/api_exception.dart';
 import '../core/service_locator.dart';
 import '../models/models.dart';
@@ -66,9 +68,21 @@ class _ApiKeysPageState extends State<ApiKeysPage> {
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
   }
 
-  void _copyToClipboard(String text) {
-    Clipboard.setData(ClipboardData(text: text));
-    _showMessage('Key 已复制');
+  /// 复制到剪贴板并如实反馈结果，内容为空时不会谎报成功。
+  Future<bool> _copyToClipboard(String text) async {
+    final value = text.trim();
+    if (value.isEmpty) {
+      _showMessage('没有可复制的内容');
+      return false;
+    }
+    try {
+      await Clipboard.setData(ClipboardData(text: value));
+      _showMessage('已复制到剪贴板');
+      return true;
+    } catch (_) {
+      _showMessage('复制失败，请长按文本手动选择');
+      return false;
+    }
   }
 
   Future<void> _createKey() async {
@@ -118,38 +132,104 @@ class _ApiKeysPageState extends State<ApiKeysPage> {
   }
 
   void _showCreatedKeyDialog(CreatedApiKey key) {
-    showDialog(
+    final hasKey = key.fullKey.isNotEmpty;
+    var copied = false;
+    showDialog<void>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('创建成功'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Text('请立即复制并妥善保存，此 Key 只显示一次：'),
-            const SizedBox(height: 12),
-            SelectableText(
-              key.fullKey,
-              style: const TextStyle(fontFamily: 'monospace', fontSize: 13),
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) {
+          final scheme = Theme.of(ctx).colorScheme;
+          return AlertDialog(
+            title: Text(hasKey ? '创建成功' : '已创建，但没有返回明文 Key'),
+            content: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: hasKey
+                    ? [
+                        Text('「${key.name}」已创建。完整 Key 只在创建时返回一次，请立即复制保存：'),
+                        const SizedBox(height: 12),
+                        Container(
+                          width: double.infinity,
+                          padding: const EdgeInsets.all(12),
+                          decoration: BoxDecoration(
+                            color: scheme.surfaceContainerHighest,
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                          child: SelectableText(
+                            key.fullKey,
+                            style: const TextStyle(
+                              fontFamily: 'monospace',
+                              fontSize: 13,
+                              height: 1.5,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(height: 8),
+                        Text(
+                          '共 ${key.fullKey.length} 个字符 · 长按文本也能手动选择',
+                          style: Theme.of(ctx).textTheme.bodySmall,
+                        ),
+                      ]
+                    : [
+                        const Text('接口这次没有返回明文 Key，所以这里既显示不出来，也没有东西可复制。'),
+                        const SizedBox(height: 10),
+                        Text(
+                          'Key 已经建好了（名称「${key.name}」），可以直接使用。'
+                          '如果需要它的明文，请到网页端再建一个，那边的弹窗会直接显示完整 Key：',
+                          style: Theme.of(ctx).textTheme.bodySmall,
+                        ),
+                        const SizedBox(height: 8),
+                        SelectableText(
+                          '${ApiConfig.baseUrl}/api_keys',
+                          style: TextStyle(
+                            fontFamily: 'monospace',
+                            fontSize: 13,
+                            color: scheme.primary,
+                          ),
+                        ),
+                      ],
+              ),
             ),
-          ],
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('关闭'),
-          ),
-          FilledButton.icon(
-            onPressed: () {
-              _copyToClipboard(key.fullKey);
-              Navigator.pop(ctx);
-            },
-            icon: const Icon(Icons.copy),
-            label: const Text('复制'),
-          ),
-        ],
+            actions: hasKey
+                ? [
+                    TextButton(
+                      onPressed: () => Navigator.pop(ctx),
+                      child: const Text('关闭'),
+                    ),
+                    FilledButton.icon(
+                      onPressed: () async {
+                        final ok = await _copyToClipboard(key.fullKey);
+                        if (ok && ctx.mounted) {
+                          setDialogState(() => copied = true);
+                        }
+                      },
+                      icon: Icon(copied ? Icons.check : Icons.copy),
+                      label: Text(copied ? '已复制' : '复制'),
+                    ),
+                  ]
+                : [
+                    TextButton(
+                      onPressed: () => Navigator.pop(ctx),
+                      child: const Text('关闭'),
+                    ),
+                    FilledButton.icon(
+                      onPressed: _openApiKeysPage,
+                      icon: const Icon(Icons.open_in_new),
+                      label: const Text('打开网页端'),
+                    ),
+                  ],
+          );
+        },
       ),
     );
+  }
+
+  Future<void> _openApiKeysPage() async {
+    final uri = Uri.parse('${ApiConfig.baseUrl}/api_keys');
+    if (await canLaunchUrl(uri)) {
+      await launchUrl(uri, mode: LaunchMode.externalApplication);
+    }
   }
 
   Future<void> _deleteKey(ApiKeyInfo key) async {
