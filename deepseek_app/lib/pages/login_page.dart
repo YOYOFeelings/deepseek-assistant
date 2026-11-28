@@ -1511,6 +1511,10 @@ class _WechatQrViewState extends State<_WechatQrView> {
     final expired = _status == WechatScanStatus.expired ||
         _status == WechatScanStatus.canceled;
     return Stack(
+      // 让滚动区拿到紧约束，否则 Stack 会把宽度/高度收成内容大小，滚动失效。
+      fit: StackFit.expand,
+      // 换票网页放在屏幕外，不能被裁掉，否则平台视图不合成、脚本不执行。
+      clipBehavior: Clip.none,
       children: [
         SingleChildScrollView(
           padding: const EdgeInsets.fromLTRB(24, 8, 24, 24),
