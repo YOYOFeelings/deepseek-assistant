@@ -1,0 +1,97 @@
+import 'package:flutter/material.dart';
+
+import '../pages/api_keys_page.dart';
+import '../pages/overview_page.dart';
+import '../pages/profile_page.dart';
+import '../pages/recharge_page.dart';
+import '../pages/recharge_records_page.dart';
+
+/// 主页壳，承载底部导航与各功能页。
+///
+/// 用 PageView 保活所有页面：切 tab 时页面不会被销毁重建，
+/// 滚动位置、展开状态和已加载数据都保留，配合本地缓存避免重复请求。
+class HomeShell extends StatefulWidget {
+  final VoidCallback onLogout;
+
+  const HomeShell({super.key, required this.onLogout});
+
+  @override
+  State<HomeShell> createState() => _HomeShellState();
+}
+
+class _HomeShellState extends State<HomeShell> {
+  int _currentIndex = 0;
+  late final PageController _pageController;
+  late final List<Widget> _pages;
+
+  @override
+  void initState() {
+    super.initState();
+    _pageController = PageController(initialPage: 0);
+    _pages = [
+      const OverviewPage(),
+      const RechargePage(),
+      const ApiKeysPage(),
+      const RechargeRecordsPage(),
+      ProfilePage(onLogout: widget.onLogout),
+    ];
+  }
+
+  @override
+  void dispose() {
+    _pageController.dispose();
+    super.dispose();
+  }
+
+  void _selectPage(int index) {
+    if (index == _currentIndex) return;
+    setState(() => _currentIndex = index);
+    _pageController.animateToPage(
+      index,
+      duration: const Duration(milliseconds: 320),
+      curve: Curves.easeOutCubic,
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      body: PageView(
+        controller: _pageController,
+        physics: const NeverScrollableScrollPhysics(),
+        children: _pages,
+      ),
+      bottomNavigationBar: NavigationBar(
+        selectedIndex: _currentIndex,
+        onDestinationSelected: _selectPage,
+        destinations: const [
+          NavigationDestination(
+            icon: Icon(Icons.space_dashboard_outlined),
+            selectedIcon: Icon(Icons.space_dashboard),
+            label: '概览',
+          ),
+          NavigationDestination(
+            icon: Icon(Icons.payments_outlined),
+            selectedIcon: Icon(Icons.payments),
+            label: '充值',
+          ),
+          NavigationDestination(
+            icon: Icon(Icons.key_outlined),
+            selectedIcon: Icon(Icons.key),
+            label: 'API Key',
+          ),
+          NavigationDestination(
+            icon: Icon(Icons.receipt_long_outlined),
+            selectedIcon: Icon(Icons.receipt_long),
+            label: '充值记录',
+          ),
+          NavigationDestination(
+            icon: Icon(Icons.person_outline),
+            selectedIcon: Icon(Icons.person),
+            label: '我的',
+          ),
+        ],
+      ),
+    );
+  }
+}

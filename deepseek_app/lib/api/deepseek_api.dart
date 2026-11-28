@@ -1,0 +1,655 @@
+import 'dart:convert';
+
+import 'package:http/http.dart' as http;
+
+import '../core/api_exception.dart';
+import '../core/constants.dart';
+import '../core/token_store.dart';
+import '../models/models.dart';
+
+/// 所有接口地址与网络配置的唯一维护点。
+///
+/// DeepSeek 官方前端改版时，通常只需要改这里的路径或字段，其余业务代码不用动。
+/// 路径来自官方前端 chunk 的实际调用，不是猜测值。
+class ApiConfig {
+  static const String baseUrl = 'https://platform.deepseek.com';
+  static const String webLoginUrl = '$baseUrl/';
+
+  /// 官方前端网关注入的 x-app-version，接口会校验该头。
+  static const String appVersion = '20240425.0';
+  static const String userAgent =
+      'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 '
+      '(KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36';
+  static const Duration requestTimeout = Duration(seconds: 20);
+
+  // ---- 账号与登录 ----
+  static const String currentUser = '/auth-api/v0/users/current';
+  static const String identityVerification = '/api/v1/my_identity_verification';
+  static const String login = '/auth-api/v0/users/login';
+  static const String loginByMobileSms = '/auth-api/v0/users/login_by_mobile_sms';
+  static const String createSmsCode = '/api/v0/users/create_sms_verification_code';
+
+  // ---- 余额与账单 ----
+  static const String userSummary = '/api/v0/users/get_user_summary';
+  static const String invoices = '/auth-api/v0/users/get_all_invoice';
+
+  // ---- 用量 ----
+  static const String usageByKeyAmount = '/api/v0/usage/by_api_key/amount';
+  static const String usageByKeyCost = '/api/v0/usage/by_api_key/cost';
+
+  // ---- API Key ----
+  static const String apiKeys = '/api/v0/users/get_api_keys';
+  static const String editApiKeys = '/api/v0/users/edit_api_keys';
+
+  // ---- 支付 ----
+  static const String payments = '/api/v1/payments';
+  static String paymentCapture(String orderId) => '$payments/$orderId/capture';
+
+  // ---- API Key 动作 ----
+  static const String keyActionCreate = 'create';
+  static const String keyActionDelete = 'delete';
+}
+
+/// DeepSeek 接口客户端。
+///
+/// 登录凭证由用户在内嵌浏览器完成人机验证后取得，存于系统安全存储。
+/// 之后所有请求直接发往 platform.deepseek.com，不经第三方中转。
+class DeepSeekApi {
+  DeepSeekApi({http.Client? client, TokenStore? store})
+      : _client = client ?? http.Client(),
+        _store = store ?? TokenStore();
+
+  final http.Client _client;
+  final TokenStore _store;
+
+  String? _token;
+
+  bool get isLoggedIn => _token != null;
+
+  /// 启动恢复凭证。
+  Future<void> restore() async {
+    _token = await _store.read();
+  }
+
+  /// 校验凭证并登录。校验通过才写入安全存储。
+  Future<UserProfile> login(String webToken) async {
+    final trimmed = webToken.trim();
+    if (trimmed.isEmpty) {
+      throw const ApiException(ApiCodes.clientUnknown, '登录凭证为空');
+    }
+    _token = trimmed;
+    try {
+      final profile = await fetchCurrentUser();
+      await _store.save(trimmed);
+      return profile;
+    } catch (_) {
+      _token = null;
+      rethrow;
+    }
+  }
+
+  Future<void> logout() async {
+    _token = null;
+    await _store.clear();
+  }
+
+  Map<String, String> get _headers => {
+        'User-Agent': ApiConfig.userAgent,
+        'Accept': 'application/json',
+        'Content-Type': 'application/json',
+        'Origin': ApiConfig.baseUrl,
+        'Referer': '${ApiConfig.baseUrl}/',
+        'x-app-version': ApiConfig.appVersion,
+        if (_token != null) 'Authorization': 'Bearer $_token',
+      };
+
+  /// 统一请求入口：发请求、判 HTTP 状态、解三层响应体。
+  Future<dynamic> _send(
+    String path, {
+    String method = 'GET',
+    Map<String, dynamic>? body,
+    Map<String, String>? query,
+  }) async {
+    final uri = Uri.parse('${ApiConfig.baseUrl}$path')
+        .replace(queryParameters: query);
+    http.Response response;
+    try {
+      response = await _execute(uri, method, body)
+          .timeout(ApiConfig.requestTimeout);
+    } on http.ClientException catch (e) {
+      throw ApiException(ApiCodes.noConnection, '无法连接 DeepSeek：${e.message}');
+    } catch (e) {
+      throw _timeoutOrNetworkError(e);
+    }
+
+    _checkHttpStatus(response.statusCode);
+    final payload = _decodeJson(response.bodyBytes);
+    return _unwrap(payload);
+  }
+
+  Future<http.Response> _execute(
+    Uri uri,
+    String method,
+    Map<String, dynamic>? body,
+  ) {
+    final headers = _headers;
+    final encodedBody = jsonEncode(body ?? {});
+    switch (method) {
+      case 'POST':
+        return _client.post(uri, headers: headers, body: encodedBody);
+      case 'DELETE':
+        return _client.delete(uri, headers: headers, body: encodedBody);
+      default:
+        return _client.get(uri, headers: headers);
+    }
+  }
+
+  ApiException _timeoutOrNetworkError(Object error) {
+    final text = error.toString();
+    if (text.contains('TimeoutException')) {
+      return const ApiException(ApiCodes.timeout, '连接 DeepSeek 超时，请检查网络');
+    }
+    return ApiException(ApiCodes.network, '网络错误：$error');
+  }
+
+  void _checkHttpStatus(int status) {
+    if (status == HttpStatus.unauthorized) {
+      _token = null;
+      throw const ApiException(
+        ApiCodes.invalidToken, '登录凭证无效或已过期，请重新登录');
+    }
+    if (status == HttpStatus.tooManyRequests) {
+      throw const ApiException(
+        HttpStatus.tooManyRequests, '请求过于频繁或当前网络被风控，请稍后重试');
+    }
+    if (status >= HttpStatus.serverError) {
+      throw ApiException(status, 'DeepSeek 服务暂时不可用（HTTP $status）');
+    }
+  }
+
+  dynamic _decodeJson(List<int> bytes) {
+    try {
+      return jsonDecode(utf8.decode(bytes));
+    } catch (_) {
+      throw const ApiException(ApiCodes.badResponse, '上游返回非 JSON');
+    }
+  }
+
+  /// 拆 {code,msg,data:{biz_code,biz_msg,biz_data}} 三层外壳。
+  dynamic _unwrap(dynamic payload) {
+    if (payload is! Map) {
+      throw const ApiException(ApiCodes.badResponse, '上游返回格式异常');
+    }
+
+    final gatewayCode = _asCode(payload['code']);
+    if (gatewayCode != ApiCodes.success) {
+      if (gatewayCode == ApiCodes.invalidToken) {
+        throw const ApiException(ApiCodes.invalidToken, '登录凭证无效或已过期');
+      }
+      throw ApiException(gatewayCode,
+          '${payload['msg'] ?? '网关错误 $gatewayCode'}');
+    }
+
+    final data = payload['data'];
+    if (data is! Map) return data;
+
+    final bizCode = _asCode(data['biz_code']);
+    if (bizCode != ApiCodes.success) {
+      throw ApiException(bizCode, '${data['biz_msg'] ?? '业务错误 $bizCode'}');
+    }
+    return data['biz_data'] ?? data;
+  }
+
+  int _asCode(dynamic value) => value is int
+      ? value
+      : (int.tryParse('$value') ?? ApiCodes.clientUnknown);
+
+  static double _toNum(dynamic value) =>
+      value is num ? value.toDouble() : (double.tryParse('$value') ?? 0.0);
+
+  /// _send 内部的 _unwrap 已经把 biz_data 解包返回，因此这里拿到的通常
+  /// 就是业务数据本体。为兼容平台偶尔多包一层的情况，做一次兜底拆包。
+  static Map? _bizMap(dynamic data) {
+    if (data is! Map) return null;
+    final nested = data['biz_data'];
+    return nested is Map ? nested : data;
+  }
+
+  // ---------- 业务接口 ----------
+
+  Future<Balance> fetchBalance() async {
+    final data = await _send(ApiConfig.userSummary);
+    final map = data is Map ? data : <String, dynamic>{};
+
+    // 真实字段是钱包数组：normal_wallets 为充值余额，bonus_wallets 为赠送额度。
+    final toppedUp = _sumWalletBalance(map['normal_wallets']);
+    final granted = _sumWalletBalance(map['bonus_wallets']);
+    final consumed = _sumCosts(map['total_costs']);
+
+    return Balance(
+      total: toppedUp + granted,
+      granted: granted,
+      toppedUp: toppedUp,
+      consumed: consumed,
+      currency: 'CNY',
+    );
+  }
+
+  /// 钱包 balance 单位是元，按币种累加。
+  double _sumWalletBalance(dynamic wallets) {
+    if (wallets is! List) return 0;
+    var total = 0.0;
+    for (final wallet in wallets) {
+      if (wallet is Map) total += _toNum(wallet['balance']);
+    }
+    return total;
+  }
+
+  double _sumCosts(dynamic costs) {
+    if (costs is! List) return 0;
+    var total = 0.0;
+    for (final cost in costs) {
+      if (cost is Map) total += _toNum(cost['amount']);
+    }
+    return total;
+  }
+
+  /// 充值与赠送记录。官方接口把两类账单分开放，这里合并成一条时间线。
+  Future<List<BillingRecord>> fetchBillingRecords() async {
+    final data = await _send(ApiConfig.invoices);
+    final map = data is Map ? data : <String, dynamic>{};
+    final invoices = map['invoices'] is Map ? map['invoices'] : {};
+    final paid = invoices['payment_orders'];
+    final gifts = invoices['bonus_orders'];
+
+    final result = <BillingRecord>[];
+    for (final order in (paid is List ? paid : <dynamic>[])) {
+      if (order is! Map) continue;
+      result.add(BillingRecord(
+        id: '${order['payment_order_id'] ?? order['id'] ?? ''}',
+        isGift: false,
+        amount: _toNum(order['amount']),
+        currency: '${order['currency'] ?? 'CNY'}',
+        channel: '${order['payment_channel'] ?? ''}',
+        status: '${order['payment_order_status'] ?? ''}',
+        createdAt: _formatTimestamp(order['inserted_at']),
+        effectiveAt: _formatTimestamp(order['paid_at']),
+      ));
+    }
+    for (final order in (gifts is List ? gifts : <dynamic>[])) {
+      if (order is! Map) continue;
+      final note = order['note'];
+      result.add(BillingRecord(
+        id: '${order['id'] ?? ''}',
+        isGift: true,
+        amount: _toNum(order['amount']),
+        currency: '${order['currency'] ?? 'CNY'}',
+        channel: '赠送',
+        status: '${order['bonus_order_status'] ?? ''}',
+        createdAt: _formatTimestamp(order['inserted_at']),
+        effectiveAt: _formatTimestamp(order['inserted_at']),
+        note: note is Map ? '${note['zh'] ?? note['en'] ?? ''}' : null,
+      ));
+    }
+    result.sort((a, b) => b.createdAt.compareTo(a.createdAt));
+    return result;
+  }
+
+  Future<UserProfile> fetchCurrentUser() async {
+    final data = await _send(ApiConfig.currentUser);
+    final map = data is Map ? data : <String, dynamic>{};
+    final phone = '${map['mobile'] ?? map['mobile_number'] ?? map['phone'] ?? ''}';
+    final profile = map['id_profile'];
+    final nickname = map['nickname'] ?? map['name'] ??
+        (profile is Map ? profile['name'] ?? '' : '');
+
+    // 实名以 identity_verification_id 为准，不能用 verified 之类的猜测字段。
+    // 只要这个 id 存在就认定已实名；详情接口失败也不能把状态改回未实名。
+    final verificationId = map['identity_verification_id'];
+    final verified = verificationId != null && '$verificationId'.isNotEmpty &&
+        '$verificationId' != 'null';
+
+    String realName = '';
+    String idCard = '';
+    if (verified) {
+      final detail = await _fetchIdentityDetail();
+      realName = detail.$1;
+      idCard = detail.$2;
+    }
+
+    final avatar = profile is Map ? '${profile['picture'] ?? ''}' : '';
+    return UserProfile(
+      nickname: '$nickname',
+      phoneMasked: _maskPhone(phone),
+      emailMasked: _maskEmail('${map['email'] ?? ''}'),
+      areaCode: '${map['area_code'] ?? ''}',
+      verified: verified,
+      realNameMasked: realName,
+      idCardMasked: idCard,
+      avatarUrl: avatar,
+    );
+  }
+
+  /// 实名详情接口。失败时返回空串，由调用方以 identity_verification_id 兜底。
+  Future<(String, String)> _fetchIdentityDetail() async {
+    try {
+      final data = await _send(ApiConfig.identityVerification);
+      final map = data is Map ? data : <String, dynamic>{};
+      return (
+        '${map['name_desensitized'] ?? ''}',
+        '${map['id_card_number_desensitized'] ?? ''}',
+      );
+    } on ApiException {
+      return ('', '');
+    }
+  }
+
+  String _maskPhone(String phone) {
+    if (phone.length < 7) return phone;
+    return phone.replaceAllMapped(RegExp(r'(\d{3})\d{4}(\d{4})'),
+        (m) => '${m.group(1)}****${m.group(2)}');
+  }
+
+  String _maskEmail(String email) {
+    final at = email.indexOf('@');
+    if (at <= 1) return email;
+    final name = email.substring(0, at);
+    final domain = email.substring(at);
+    final head = name.substring(0, name.length > 3 ? 3 : 1);
+    final tail = name.length > 4 ? name.substring(name.length - 2) : '';
+    return '$head****$tail$domain';
+  }
+
+  /// 用量桶的 time 是秒级时间戳，按本地时区转成日期与小时。
+  (String, int) _bucketTime(dynamic timeValue) {
+    final seconds =
+        timeValue is num ? timeValue.toInt() : int.tryParse('$timeValue');
+    if (seconds == null) return ('', 0);
+    final date = DateTime.fromMillisecondsSinceEpoch(seconds * 1000).toLocal();
+    final day = '${date.year.toString().padLeft(4, '0')}-'
+        '${date.month.toString().padLeft(2, '0')}-'
+        '${date.day.toString().padLeft(2, '0')}';
+    return (day, date.hour);
+  }
+
+  /// 按 API Key 与模型拆分的用量明细，仿官方用量页。
+  ///
+  /// amount 与 cost 两个接口的 series 通过 apiKey.tracking_id + model 对齐。
+  Future<List<KeyUsageGroup>> fetchUsageByKey({
+    int range = AppConstants.defaultUsageRange,
+  }) async {
+    final now = DateTime.now();
+    final start = DateTime(now.year, now.month, now.day - (range - 1));
+    final end = DateTime(now.year, now.month, now.day + 1);
+    final query = {
+      'start': '${start.millisecondsSinceEpoch ~/ 1000}',
+      'end': '${end.millisecondsSinceEpoch ~/ 1000}',
+      'tz': '${-now.timeZoneOffset.inSeconds}',
+    };
+
+    final tokenSeries = await _fetchAmountSeries(query);
+    final costSeries = await _fetchCostSeries(query);
+
+    final groupMap = <String, KeyUsageGroup>{};
+    for (final series in tokenSeries) {
+      final key = '${series.trackingId}|${series.model}';
+      groupMap.putIfAbsent(key, () => series);
+    }
+    for (final series in costSeries) {
+      final key = '${series.trackingId}|${series.model}';
+      final existing = groupMap[key];
+      if (existing == null) {
+        groupMap[key] = series;
+        continue;
+      }
+      groupMap[key] = _mergeGroups(existing, series);
+    }
+
+    final groups = groupMap.values.toList();
+    groups.sort((a, b) => b.totalCost.compareTo(a.totalCost));
+    return groups;
+  }
+
+  KeyUsageGroup _mergeGroups(KeyUsageGroup a, KeyUsageGroup b) {
+    final bySlot = <String, KeyUsagePoint>{};
+    for (final point in a.points) {
+      bySlot['${point.date}|${point.hour}'] = point;
+    }
+    for (final point in b.points) {
+      final slot = '${point.date}|${point.hour}';
+      final current = bySlot[slot];
+      if (current == null) {
+        bySlot[slot] = point;
+      } else {
+        bySlot[slot] = KeyUsagePoint(
+          date: current.date,
+          hour: current.hour,
+          tokens: current.tokens + point.tokens,
+          requests: current.requests + point.requests,
+          cost: current.cost + point.cost,
+        );
+      }
+    }
+    final points = bySlot.values.toList()
+      ..sort((x, y) => x.date.compareTo(y.date) == 0
+          ? x.hour.compareTo(y.hour)
+          : x.date.compareTo(y.date));
+    return KeyUsageGroup(
+      keyName: a.keyName,
+      trackingId: a.trackingId,
+      model: a.model,
+      points: points,
+    );
+  }
+
+  Future<List<KeyUsageGroup>> _fetchAmountSeries(
+    Map<String, String> query,
+  ) async {
+    try {
+      final data = await _send(ApiConfig.usageByKeyAmount, query: query);
+      final bizData = _bizMap(data);
+      if (bizData == null) return [];
+      final result = <KeyUsageGroup>[];
+      for (final series in (bizData['series'] ?? [])) {
+        if (series is! Map) continue;
+        final keyInfo = series['api_key'];
+        final trackingId = keyInfo is Map
+            ? '${keyInfo['tracking_id'] ?? ''}'
+            : '';
+        final keyName = keyInfo is Map ? '${keyInfo['name'] ?? ''}' : '';
+        final points = <KeyUsagePoint>[];
+        for (final bucket in (series['buckets'] ?? [])) {
+          if (bucket is! Map) continue;
+          final (date, hour) = _bucketTime(bucket['time']);
+          if (date.isEmpty) continue;
+          final usage = bucket['usage'];
+          var tokens = 0;
+          var requests = 0;
+          if (usage is Map) {
+            tokens += _toNum(usage['PROMPT_CACHE_HIT_TOKEN']).toInt();
+            tokens += _toNum(usage['PROMPT_CACHE_MISS_TOKEN']).toInt();
+            tokens += _toNum(usage['RESPONSE_TOKEN']).toInt();
+            requests += _toNum(usage['REQUEST']).toInt();
+          }
+          points.add(KeyUsagePoint(
+            date: date,
+            hour: hour,
+            tokens: tokens,
+            requests: requests,
+          ));
+        }
+        if (points.isNotEmpty) {
+          result.add(KeyUsageGroup(
+            keyName: keyName,
+            trackingId: trackingId,
+            model: '${series['model'] ?? ''}',
+            points: points,
+          ));
+        }
+      }
+      return result;
+    } on ApiException {
+      return [];
+    }
+  }
+
+  Future<List<KeyUsageGroup>> _fetchCostSeries(
+    Map<String, String> query,
+  ) async {
+    try {
+      final data = await _send(ApiConfig.usageByKeyCost, query: query);
+      final bizData = _bizMap(data);
+      if (bizData == null) return [];
+      final result = <KeyUsageGroup>[];
+      for (final currencyBlock in (bizData['data'] ?? [])) {
+        if (currencyBlock is! Map) continue;
+        for (final series in (currencyBlock['series'] ?? [])) {
+          if (series is! Map) continue;
+          final keyInfo = series['api_key'];
+          final trackingId = keyInfo is Map
+              ? '${keyInfo['tracking_id'] ?? ''}'
+              : '';
+          final keyName = keyInfo is Map ? '${keyInfo['name'] ?? ''}' : '';
+          final points = <KeyUsagePoint>[];
+          for (final bucket in (series['buckets'] ?? [])) {
+            if (bucket is! Map) continue;
+            final (date, hour) = _bucketTime(bucket['time']);
+            if (date.isEmpty) continue;
+            points.add(KeyUsagePoint(
+              date: date,
+              hour: hour,
+              cost: _toNum(bucket['cost']),
+            ));
+          }
+          if (points.isNotEmpty) {
+            result.add(KeyUsageGroup(
+              keyName: keyName,
+              trackingId: trackingId,
+              model: '${series['model'] ?? ''}',
+              points: points,
+            ));
+          }
+        }
+      }
+      return result;
+    } on ApiException {
+      return [];
+    }
+  }
+
+  Future<List<ApiKeyInfo>> fetchApiKeys() async {
+    final data = await _send(ApiConfig.apiKeys);
+    final items = (data is Map ? data['api_keys'] ?? data['keys'] : data) ?? [];
+    final result = <ApiKeyInfo>[];
+    for (final item in items) {
+      if (item is! Map) continue;
+      // 官方返回 created_at 是秒级时间戳；前端乘以 1000 得到毫秒。
+      final rawCreated = item['created_at'];
+      final createdMs = rawCreated is num
+          ? (rawCreated * 1000).round()
+          : (int.tryParse('$rawCreated') ?? 0);
+      final tracking = item['tracking_id'];
+      result.add(ApiKeyInfo(
+        sensitiveId: '${item['sensitive_id'] ?? item['id'] ?? ''}',
+        name: '${item['name'] ?? ''}',
+        masked: '${item['redacted_key'] ?? item['key'] ?? item['prefix'] ?? ''}',
+        createdAt: _formatTimestamp(rawCreated),
+        createdAtMs: createdMs,
+        // 官方把字面量 "null" 视作无 tracking_id。
+        trackingId: (tracking == null || '$tracking' == 'null')
+            ? ''
+            : '$tracking',
+      ));
+    }
+    return result;
+  }
+
+  String _formatTimestamp(dynamic timestamp) {
+    if (timestamp is! num) return '${timestamp ?? ''}';
+    final date = DateTime.fromMillisecondsSinceEpoch(timestamp.toInt() * 1000);
+    return date.toLocal().toString().substring(0, 16);
+  }
+
+  /// 创建 Key。payload 严格对齐官方前端 fg()：
+  /// {action, name, redacted_key, created_at, tracking_id, is_exp}
+  Future<CreatedApiKey> createApiKey(String name) async {
+    final data = await _send(
+      ApiConfig.editApiKeys,
+      method: 'POST',
+      body: {
+        'action': ApiConfig.keyActionCreate,
+        'name': name,
+        'redacted_key': null,
+        'created_at': null,
+        'tracking_id': null,
+        'is_exp': false,
+      },
+    );
+    final map = data is Map ? data : <String, dynamic>{};
+    final keyData = map['api_key'] is Map ? map['api_key'] : {};
+    // 完整明文 key 可能直接在响应里，也可能嵌套在 api_key 下，做兼容。
+    final fullKey = map['key'] ??
+        keyData['key'] ??
+        keyData['plain_key'] ??
+        map['plain_key'] ??
+        '';
+    return CreatedApiKey(
+      sensitiveId: '${keyData['sensitive_id'] ?? map['sensitive_id'] ?? ''}',
+      name: '${keyData['name'] ?? name}',
+      fullKey: fullKey is String ? fullKey : '$fullKey',
+    );
+  }
+
+  /// 删除 Key。payload 严格对齐官方前端 fg() 的 delete 分支：
+  /// 除了 action/redacted_key，还必须回传 name、created_at（秒）、tracking_id。
+  Future<void> deleteApiKey(ApiKeyInfo key) async {
+    await _send(
+      ApiConfig.editApiKeys,
+      method: 'POST',
+      body: {
+        'action': ApiConfig.keyActionDelete,
+        'name': null,
+        'redacted_key': key.sensitiveId,
+        // 官方把毫秒时间戳除以 1000 回传；无时间戳时传 null。
+        'created_at': key.createdAtMs > 0 ? key.createdAtMs / 1000 : null,
+        'tracking_id': key.trackingId.isEmpty ? null : key.trackingId,
+      },
+    );
+  }
+
+  Future<PaymentOrder> createPayment(
+    String amount,
+    String method, {
+    String terminal = AppConstants.terminalWeb,
+  }) async {
+    final value = double.tryParse(amount) ?? 0;
+    if (value < AppConstants.minRechargeAmount ||
+        value > AppConstants.maxRechargeAmount) {
+      throw const ApiException(ApiCodes.clientUnknown, '金额需在 1–100000 元之间');
+    }
+    final paymentMethod = AppConstants.supportedPayMethods.contains(method)
+        ? method
+        : AppConstants.payWechat;
+    final orderInfo = <String, dynamic>{
+      'payment_method_type': paymentMethod,
+      'amount': amount,
+      'currency': 'CNY',
+      'request_id': '',
+    };
+    if (terminal == AppConstants.terminalWap) {
+      orderInfo['os_type'] = 'ANDROID';
+    }
+    final data = await _send(
+      ApiConfig.payments,
+      method: 'POST',
+      body: {'order_info': orderInfo, 'terminal_type': terminal},
+    );
+    final map = data is Map ? data : <String, dynamic>{};
+    return PaymentOrder(
+      orderId: '${map['payment_order_id'] ?? ''}',
+      payUrl: '${map['url'] ?? ''}',
+      amount: '${map['amount'] ?? amount}',
+      method: method,
+    );
+  }
+}

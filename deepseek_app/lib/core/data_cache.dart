@@ -1,0 +1,164 @@
+import 'dart:convert';
+
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+
+import '../models/models.dart';
+import 'token_store.dart';
+
+/// 概览页缓存快照。
+class OverviewSnapshot {
+  final Balance balance;
+  final UserProfile profile;
+  final List<KeyUsageGroup> usageGroups;
+  final DateTime savedAt;
+
+  const OverviewSnapshot({
+    required this.balance,
+    required this.profile,
+    required this.usageGroups,
+    required this.savedAt,
+  });
+
+  Map<String, dynamic> toJson() => {
+        'balance': balance.toJson(),
+        'profile': profile.toJson(),
+        'usageGroups': usageGroups.map((g) => g.toJson()).toList(),
+        'savedAt': savedAt.toIso8601String(),
+      };
+
+  factory OverviewSnapshot.fromJson(Map<String, dynamic> j) => OverviewSnapshot(
+        balance:
+            Balance.fromJson(Map<String, dynamic>.from(j['balance'] ?? {})),
+        profile:
+            UserProfile.fromJson(Map<String, dynamic>.from(j['profile'] ?? {})),
+        usageGroups: (j['usageGroups'] as List?)
+                ?.whereType<Map>()
+                .map((g) => KeyUsageGroup.fromJson(Map<String, dynamic>.from(g)))
+                .toList() ??
+            [],
+        savedAt: DateTime.tryParse((j['savedAt'] as String?) ?? '') ??
+            DateTime.fromMillisecondsSinceEpoch(0),
+      );
+}
+
+/// 本地数据缓存。
+///
+/// 用 Keystore 加密的 secure storage 持久化，启动时预读到内存；
+/// 页面优先展示缓存，再在后台静默刷新，避免每次进入都走骨架屏。
+/// 缓存按账号 token 尾号隔离，换账号自动失效。
+class DataCache {
+  DataCache({TokenStore? tokenStore})
+      : _tokenStore = tokenStore ?? TokenStore(),
+        _storage = const FlutterSecureStorage(
+          aOptions: AndroidOptions(encryptedSharedPreferences: true),
+        );
+
+  final TokenStore _tokenStore;
+  final FlutterSecureStorage _storage;
+
+  static const _keyOverview = 'cache_overview_v1';
+  static const _keyApiKeys = 'cache_api_keys_v1';
+
+  String? _account;
+  OverviewSnapshot? _overview;
+  List<ApiKeyInfo>? _apiKeys;
+
+  OverviewSnapshot? get overview => _overview;
+  List<ApiKeyInfo>? get apiKeys => _apiKeys;
+
+  /// 用 token 尾号区分账号，换账号后缓存自动失效。
+  Future<String> _currentAccount() async {
+    final token = await _tokenStore.read();
+    return (token != null && token.length > 8)
+        ? token.substring(token.length - 8)
+        : (token ?? '');
+  }
+
+  /// App 启动时调用一次，预读缓存到内存。
+  Future<void> init() async {
+    _account = await _currentAccount();
+
+    _overview = await _readSnapshot(_keyOverview, (map) {
+      if (map['account'] != _account) return null;
+      return OverviewSnapshot.fromJson(
+          Map<String, dynamic>.from(map['data'] ?? {}));
+    });
+
+    final keysMap = await _readMap(_keyApiKeys);
+    if (keysMap != null && keysMap['account'] == _account) {
+      _apiKeys = (keysMap['data'] as List?)
+              ?.whereType<Map>()
+              .map((k) => ApiKeyInfo.fromJson(Map<String, dynamic>.from(k)))
+              .toList() ??
+          [];
+    }
+  }
+
+  Future<Map<String, dynamic>?> _readMap(String key) async {
+    try {
+      final raw = await _storage.read(key: key);
+      if (raw == null || raw.isEmpty) return null;
+      final decoded = jsonDecode(raw);
+      return decoded is Map<String, dynamic> ? decoded : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<T?> _readSnapshot<T>(
+    String key,
+    T? Function(Map<String, dynamic>) parse,
+  ) async {
+    final map = await _readMap(key);
+    if (map == null) return null;
+    try {
+      return parse(map);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> saveOverview(
+    Balance balance,
+    UserProfile profile,
+    List<KeyUsageGroup> usageGroups,
+  ) async {
+    final snapshot = OverviewSnapshot(
+      balance: balance,
+      profile: profile,
+      usageGroups: List<KeyUsageGroup>.from(usageGroups),
+      savedAt: DateTime.now(),
+    );
+    _overview = snapshot;
+    await _write(_keyOverview, {
+      'account': await _currentAccount(),
+      'data': snapshot.toJson(),
+    });
+  }
+
+  Future<void> saveApiKeys(List<ApiKeyInfo> keys) async {
+    _apiKeys = List<ApiKeyInfo>.from(keys);
+    await _write(_keyApiKeys, {
+      'account': await _currentAccount(),
+      'data': keys.map((k) => k.toJson()).toList(),
+    });
+  }
+
+  Future<void> _write(String key, Map<String, dynamic> value) async {
+    try {
+      await _storage.write(key: key, value: jsonEncode(value));
+    } catch (_) {
+      // 缓存写入失败不影响主流程。
+    }
+  }
+
+  /// 退出登录或切换账号时清空，避免串号。
+  Future<void> clear() async {
+    _overview = null;
+    _apiKeys = null;
+    await Future.wait([
+      _storage.delete(key: _keyOverview),
+      _storage.delete(key: _keyApiKeys),
+    ]);
+  }
+}

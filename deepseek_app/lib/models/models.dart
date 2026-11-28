@@ -1,0 +1,250 @@
+// 数据模型。API 返回的 Map 在这里转成强类型，页面不再直接操作动态字典。
+// 同时提供 toJson/fromJson，供本地缓存持久化使用。
+
+double _asDouble(dynamic v) =>
+    v is num ? v.toDouble() : (double.tryParse('$v') ?? 0.0);
+int _asInt(dynamic v) =>
+    v is num ? v.toInt() : (int.tryParse('$v') ?? 0);
+bool _asBool(dynamic v) => v == true || v == 'true' || v == 1;
+
+class Balance {
+  final double total;
+  final double granted;
+  final double toppedUp;
+  final double consumed;
+  final String currency;
+
+  const Balance({
+    required this.total,
+    required this.granted,
+    required this.toppedUp,
+    required this.consumed,
+    this.currency = 'CNY',
+  });
+
+  Map<String, dynamic> toJson() => {
+        'total': total,
+        'granted': granted,
+        'toppedUp': toppedUp,
+        'consumed': consumed,
+        'currency': currency,
+      };
+
+  factory Balance.fromJson(Map<String, dynamic> j) => Balance(
+        total: _asDouble(j['total']),
+        granted: _asDouble(j['granted']),
+        toppedUp: _asDouble(j['toppedUp']),
+        consumed: _asDouble(j['consumed']),
+        currency: (j['currency'] as String?) ?? 'CNY',
+      );
+}
+
+class UserProfile {
+  final String nickname;
+  final String phoneMasked;
+  final String emailMasked;
+  final String areaCode;
+  final bool verified;
+
+  /// 实名认证详情，未实名时为空。
+  final String realNameMasked;
+  final String idCardMasked;
+
+  /// 头像地址，可能为空。
+  final String avatarUrl;
+
+  const UserProfile({
+    required this.nickname,
+    required this.phoneMasked,
+    this.emailMasked = '',
+    this.areaCode = '',
+    required this.verified,
+    this.realNameMasked = '',
+    this.idCardMasked = '',
+    this.avatarUrl = '',
+  });
+
+  Map<String, dynamic> toJson() => {
+        'nickname': nickname,
+        'phoneMasked': phoneMasked,
+        'emailMasked': emailMasked,
+        'areaCode': areaCode,
+        'verified': verified,
+        'realNameMasked': realNameMasked,
+        'idCardMasked': idCardMasked,
+        'avatarUrl': avatarUrl,
+      };
+
+  factory UserProfile.fromJson(Map<String, dynamic> j) => UserProfile(
+        nickname: (j['nickname'] as String?) ?? '',
+        phoneMasked: (j['phoneMasked'] as String?) ?? '',
+        emailMasked: (j['emailMasked'] as String?) ?? '',
+        areaCode: (j['areaCode'] as String?) ?? '',
+        verified: _asBool(j['verified']),
+        realNameMasked: (j['realNameMasked'] as String?) ?? '',
+        idCardMasked: (j['idCardMasked'] as String?) ?? '',
+        avatarUrl: (j['avatarUrl'] as String?) ?? '',
+      );
+}
+
+class ApiKeyInfo {
+  /// 删除时作为 redacted_key 回传。
+  final String sensitiveId;
+  final String name;
+  final String masked;
+  final String createdAt;
+
+  /// 删除接口的 created_at 参数需要原始毫秒时间戳（会除以 1000 回传）。
+  final int createdAtMs;
+
+  /// 删除/更新接口需要回传 tracking_id。
+  final String trackingId;
+
+  const ApiKeyInfo({
+    required this.sensitiveId,
+    required this.name,
+    required this.masked,
+    required this.createdAt,
+    this.createdAtMs = 0,
+    this.trackingId = '',
+  });
+
+  Map<String, dynamic> toJson() => {
+        'sensitiveId': sensitiveId,
+        'name': name,
+        'masked': masked,
+        'createdAt': createdAt,
+        'createdAtMs': createdAtMs,
+        'trackingId': trackingId,
+      };
+
+  factory ApiKeyInfo.fromJson(Map<String, dynamic> j) => ApiKeyInfo(
+        sensitiveId: (j['sensitiveId'] as String?) ?? '',
+        name: (j['name'] as String?) ?? '',
+        masked: (j['masked'] as String?) ?? '',
+        createdAt: (j['createdAt'] as String?) ?? '',
+        createdAtMs: _asInt(j['createdAtMs']),
+        trackingId: (j['trackingId'] as String?) ?? '',
+      );
+}
+
+class CreatedApiKey {
+  final String sensitiveId;
+  final String name;
+  final String fullKey;
+
+  const CreatedApiKey({
+    required this.sensitiveId,
+    required this.name,
+    required this.fullKey,
+  });
+}
+
+class PaymentOrder {
+  final String orderId;
+  final String payUrl;
+  final String amount;
+  final String method;
+
+  const PaymentOrder({
+    required this.orderId,
+    required this.payUrl,
+    required this.amount,
+    required this.method,
+  });
+}
+
+// 一条充值或赠送记录。两类账单在页面上合并展示，用 kind 区分。
+class BillingRecord {
+  final String id;
+  final bool isGift;
+  final double amount;
+  final String currency;
+  final String channel;
+  final String status;
+  final String createdAt;
+  final String effectiveAt;
+  final String? note;
+
+  const BillingRecord({
+    required this.id,
+    required this.isGift,
+    required this.amount,
+    required this.currency,
+    required this.channel,
+    required this.status,
+    required this.createdAt,
+    required this.effectiveAt,
+    this.note,
+  });
+}
+
+// 某个 API Key 在某个时间桶的用量。date 到天，hour 是 0–23 的小时。
+class KeyUsagePoint {
+  final String date;
+  final int hour;
+  final int tokens;
+  final int requests;
+  final double cost;
+
+  const KeyUsagePoint({
+    required this.date,
+    required this.hour,
+    this.tokens = 0,
+    this.requests = 0,
+    this.cost = 0,
+  });
+
+  Map<String, dynamic> toJson() => {
+        'date': date,
+        'hour': hour,
+        'tokens': tokens,
+        'requests': requests,
+        'cost': cost,
+      };
+
+  factory KeyUsagePoint.fromJson(Map<String, dynamic> j) => KeyUsagePoint(
+        date: (j['date'] as String?) ?? '',
+        hour: _asInt(j['hour']),
+        tokens: _asInt(j['tokens']),
+        requests: _asInt(j['requests']),
+        cost: _asDouble(j['cost']),
+      );
+}
+
+// 按 API Key 与模型分组的用量明细，对应官方用量页的每一行。
+class KeyUsageGroup {
+  final String keyName;
+  final String trackingId;
+  final String model;
+  final List<KeyUsagePoint> points;
+
+  const KeyUsageGroup({
+    required this.keyName,
+    required this.trackingId,
+    required this.model,
+    required this.points,
+  });
+
+  Map<String, dynamic> toJson() => {
+        'keyName': keyName,
+        'trackingId': trackingId,
+        'model': model,
+        'points': points.map((p) => p.toJson()).toList(),
+      };
+
+  factory KeyUsageGroup.fromJson(Map<String, dynamic> j) => KeyUsageGroup(
+        keyName: (j['keyName'] as String?) ?? '',
+        trackingId: (j['trackingId'] as String?) ?? '',
+        model: (j['model'] as String?) ?? '',
+        points: (j['points'] as List?)
+                ?.whereType<Map>()
+                .map((p) => KeyUsagePoint.fromJson(Map<String, dynamic>.from(p)))
+                .toList() ??
+            [],
+      );
+
+  int get totalTokens => points.fold(0, (sum, point) => sum + point.tokens);
+  int get totalRequests => points.fold(0, (sum, point) => sum + point.requests);
+  double get totalCost => points.fold(0.0, (sum, point) => sum + point.cost);
+}

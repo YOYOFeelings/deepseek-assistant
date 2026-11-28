@@ -1,0 +1,229 @@
+import 'package:flutter/material.dart';
+
+import '../core/api_exception.dart';
+import '../core/app_colors.dart';
+import '../core/service_locator.dart';
+import '../models/models.dart';
+import '../widgets/skeleton.dart';
+
+/// 充值记录页：合并展示充值订单与赠送额度到账记录。
+class RechargeRecordsPage extends StatefulWidget {
+  const RechargeRecordsPage({super.key});
+
+  @override
+  State<RechargeRecordsPage> createState() => _RechargeRecordsPageState();
+}
+
+class _RechargeRecordsPageState extends State<RechargeRecordsPage> {
+  List<BillingRecord> _records = [];
+  bool _isLoading = true;
+  String? _errorMessage;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadRecords();
+  }
+
+  Future<void> _loadRecords() async {
+    setState(() {
+      _isLoading = true;
+      _errorMessage = null;
+    });
+    try {
+      final records = await deepSeekApi.fetchBillingRecords();
+      if (mounted) setState(() => _records = records);
+    } on ApiException catch (e) {
+      if (mounted) setState(() => _errorMessage = e.message);
+    } finally {
+      if (mounted) setState(() => _isLoading = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('充值记录'),
+        actions: [
+          IconButton(
+            onPressed: _loadRecords,
+            icon: const Icon(Icons.refresh),
+            tooltip: '刷新',
+          ),
+        ],
+      ),
+      body: _buildBody(),
+    );
+  }
+
+  Widget _buildBody() {
+    if (_isLoading) {
+      return const Center(child: M3Progress(size: 32, strokeWidth: 3));
+    }
+    if (_errorMessage != null) {
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Column(mainAxisSize: MainAxisSize.min, children: [
+            const Icon(Icons.cloud_off, size: 48, color: AppColors.danger),
+            const SizedBox(height: 12),
+            Text(_errorMessage!, textAlign: TextAlign.center),
+            const SizedBox(height: 16),
+            FilledButton.icon(
+              onPressed: _loadRecords,
+              icon: const Icon(Icons.refresh),
+              label: const Text('重试'),
+            ),
+          ]),
+        ),
+      );
+    }
+    if (_records.isEmpty) {
+      return const Center(child: Text('暂无充值记录'));
+    }
+
+    final total = _records.fold<double>(
+      0,
+      (sum, record) =>
+          record.isGift || _isSuccess(record) ? sum + record.amount : sum,
+    );
+
+    return RefreshIndicator(
+      onRefresh: _loadRecords,
+      child: ListView.builder(
+        padding: const EdgeInsets.all(AppStyles.pagePadding),
+        itemCount: _records.length + 1,
+        itemBuilder: (context, index) {
+          if (index == 0) {
+            return _buildSummaryCard(total);
+          }
+          return _buildRecordTile(_records[index - 1], index - 1);
+        },
+      ),
+    );
+  }
+
+  Widget _buildSummaryCard(double total) {
+    return Card(
+      color: AppColors.balanceCard,
+      child: Padding(
+        padding: const EdgeInsets.all(20),
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            const Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text('累计到账',
+                    style: TextStyle(color: Colors.white70, fontSize: 13)),
+                SizedBox(height: 4),
+                Text('含充值与赠送',
+                    style: TextStyle(color: Colors.white70, fontSize: 11)),
+              ],
+            ),
+            Text(
+              '¥${total.toStringAsFixed(2)}',
+              style: const TextStyle(
+                color: AppColors.onDark,
+                fontSize: 24,
+                fontWeight: FontWeight.bold,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildRecordTile(BillingRecord record, int index) {
+    final success = _isSuccess(record);
+    final color = record.isGift ? AppColors.granted : AppColors.toppedUp;
+    final icon = record.isGift ? Icons.card_giftcard : Icons.payments;
+    final statusText = _statusText(record);
+
+    return TweenAnimationBuilder<double>(
+      tween: Tween<double>(begin: 0, end: 1),
+      duration: Duration(milliseconds: 300 + (index % 8) * 40),
+      curve: Curves.easeOutCubic,
+      builder: (context, progress, _) => Opacity(
+        opacity: progress,
+        child: Transform.translate(
+          offset: Offset(0, (1 - progress) * 20),
+          child: Card(
+            child: ListTile(
+              leading: CircleAvatar(
+                backgroundColor: color.withValues(alpha: 0.12),
+                child: Icon(icon, color: color, size: 20),
+              ),
+              title: Text(
+                record.isGift
+                    ? '赠送额度'
+                    : '充值 · ${record.channel.isEmpty ? "在线支付" : record.channel}',
+              ),
+              subtitle: Text(
+                '${record.createdAt}'
+                '${record.note != null && record.note!.isNotEmpty ? " · ${record.note}" : ""}',
+              ),
+              trailing: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: [
+                  Text(
+                    '${record.isGift ? "+" : ""}¥${record.amount.toStringAsFixed(2)}',
+                    style: TextStyle(
+                      color: color,
+                      fontWeight: FontWeight.bold,
+                      fontSize: 15,
+                    ),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    statusText,
+                    style: TextStyle(
+                      color: success ? AppColors.granted : AppColors.consumed,
+                      fontSize: 11,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  bool _isSuccess(BillingRecord record) {
+    if (record.isGift) {
+      return record.status.toUpperCase() == 'ACTIVE';
+    }
+    return record.status.toUpperCase() == 'SUCCESS';
+  }
+
+  String _statusText(BillingRecord record) {
+    final status = record.status.toUpperCase();
+    if (record.isGift) {
+      switch (status) {
+        case 'ACTIVE':
+          return '生效中';
+        case 'EXPIRED':
+          return '已过期';
+        case 'EXHAUSTED':
+          return '已用完';
+        default:
+          return status.isEmpty ? '赠送' : status;
+      }
+    }
+    switch (status) {
+      case 'SUCCESS':
+        return '支付成功';
+      case 'PENDING':
+        return '待支付';
+      case 'FAILED':
+        return '支付失败';
+      default:
+        return status.isEmpty ? '已完成' : status;
+    }
+  }
+}
