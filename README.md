@@ -21,9 +21,12 @@
 
 ## 下载
 
-不想自己编译，直接去 [Releases](https://github.com/YOYOFeelings/deepseek-assistant/releases/latest) 下 APK 安装。
+不想自己编译，可直接下载 APK 安装。两个平台都有，任选其一：
 
-使用 debug 签名，安装时需要允许「未知来源」。支持 arm64-v8a / armeabi-v7a / x86_64，Android 6.0 及以上。
+- **CNB（国内推荐）**：[v2.0.5 APK 直链](https://cnb.cool/YOYOFeelings/deepseek-assistant/-/releases/download/v2.0.5/Deepseek-KRY-v2.0.5.apk) ｜ [Releases 列表](https://cnb.cool/YOYOFeelings/deepseek-assistant/-/releases)
+- **GitHub**：[Releases](https://github.com/YOYOFeelings/deepseek-assistant/releases/latest)
+
+**v2.0.5 起使用正式签名**；从旧版覆盖安装需先卸载旧版（签名不同）。安装时需允许「未知来源」。支持 arm64-v8a / armeabi-v7a / x86_64，Android 6.0 及以上。
 
 ## 功能
 
