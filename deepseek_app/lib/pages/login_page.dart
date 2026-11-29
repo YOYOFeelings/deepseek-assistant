@@ -13,6 +13,7 @@ import 'package:webview_flutter/webview_flutter.dart';
 import '../api/deepseek_api.dart';
 import '../core/api_exception.dart';
 import '../core/app_log.dart';
+import '../core/input_validation.dart';
 import '../core/service_locator.dart';
 import '../core/web_sms_login.dart';
 import '../core/web_session.dart';
@@ -125,8 +126,8 @@ class _LoginPageState extends State<LoginPage>
 
   Future<void> _submitSms() async {
     if (!(_smsFormKey.currentState?.validate() ?? false)) return;
-    if (_codeController.text.trim().length < 4) {
-      setState(() => _errorMessage = '请输入收到的短信验证码');
+    if (!isValidSmsCode(_codeController.text)) {
+      setState(() => _errorMessage = '请输入 6 位数字短信验证码');
       return;
     }
     setState(() {
@@ -536,13 +537,9 @@ class _LoginPageState extends State<LoginPage>
                       border: OutlineInputBorder(),
                       prefixIcon: Icon(Icons.smartphone),
                     ),
-                    validator: (v) {
-                      final value = (v ?? '').trim();
-                      if (value.length != 11 || !value.startsWith('1')) {
-                        return '请输入正确的 11 位手机号';
-                      }
-                      return null;
-                    },
+                    validator: (v) => isValidMobile((v ?? '').trim())
+                        ? null
+                        : '请输入正确的 11 位手机号',
                   ),
                 ),
               ],
@@ -553,7 +550,7 @@ class _LoginPageState extends State<LoginPage>
               focusNode: _codeFocus,
               keyboardType: TextInputType.number,
               inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-              maxLength: 8,
+              maxLength: 6,
               decoration: InputDecoration(
                 labelText: '验证码',
                 hintText: '短信里的数字',
@@ -627,7 +624,14 @@ class _LoginPageState extends State<LoginPage>
                 border: OutlineInputBorder(),
                 prefixIcon: Icon(Icons.person_outline),
               ),
-              validator: (v) => (v ?? '').trim().isEmpty ? '请输入手机号或邮箱' : null,
+              validator: (v) {
+                final value = (v ?? '').trim();
+                if (value.isEmpty) return '请输入手机号或邮箱';
+                if (!isValidMobile(value) && !isValidEmail(value)) {
+                  return '请输入正确的手机号或邮箱';
+                }
+                return null;
+              },
             ),
             const SizedBox(height: 16),
             TextFormField(
@@ -639,7 +643,7 @@ class _LoginPageState extends State<LoginPage>
                 prefixIcon: Icon(Icons.lock_outline),
               ),
               onFieldSubmitted: (_) => _submitPassword(),
-              validator: (v) => (v ?? '').isEmpty ? '请输入密码' : null,
+              validator: (v) => (v ?? '').trim().isEmpty ? '请输入密码' : null,
             ),
             const SizedBox(height: 24),
             FilledButton(

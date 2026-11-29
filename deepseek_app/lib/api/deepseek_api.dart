@@ -13,6 +13,7 @@ import '../core/api_exception.dart';
 import '../core/app_log.dart';
 import '../core/app_prefs.dart';
 import '../core/constants.dart';
+import '../core/input_validation.dart';
 import '../core/native_bridge.dart';
 import '../core/token_store.dart';
 import '../models/models.dart';
@@ -207,11 +208,14 @@ class DeepSeekApi {
     required String password,
   }) async {
     final value = account.trim();
-    if (value.isEmpty || password.isEmpty) {
+    if (value.isEmpty || password.trim().isEmpty) {
       throw const ApiException(ApiCodes.clientUnknown, '请输入账号和密码');
     }
+    final isPhone = isValidMobile(value);
+    if (!isPhone && !isValidEmail(value)) {
+      throw const ApiException(ApiCodes.clientUnknown, '请输入正确的手机号或邮箱');
+    }
     final device = await NativeBridge.deviceInfo();
-    final isPhone = RegExp(r'^\d{6,15}$').hasMatch(value);
     final result = await _sendWithHeaders(
       ApiConfig.login,
       method: 'POST',
@@ -1186,9 +1190,8 @@ class DeepSeekApi {
     String method, {
     String terminal = AppConstants.terminalWeb,
   }) async {
-    final value = double.tryParse(amount) ?? 0;
-    if (value < AppConstants.minRechargeAmount ||
-        value > AppConstants.maxRechargeAmount) {
+    final normalizedAmount = normalizePaymentAmount(amount);
+    if (normalizedAmount == null) {
       throw const ApiException(ApiCodes.clientUnknown, '金额需在 1–100000 元之间');
     }
     final paymentMethod = AppConstants.supportedPayMethods.contains(method)
@@ -1196,7 +1199,7 @@ class DeepSeekApi {
         : AppConstants.payWechat;
     final orderInfo = <String, dynamic>{
       'payment_method_type': paymentMethod,
-      'amount': amount,
+      'amount': normalizedAmount,
       'currency': 'CNY',
       'request_id': '',
     };

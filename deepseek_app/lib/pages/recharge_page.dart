@@ -11,6 +11,7 @@ import 'package:url_launcher/url_launcher.dart';
 import '../core/api_exception.dart';
 import '../core/app_colors.dart';
 import '../core/constants.dart';
+import '../core/input_validation.dart';
 import '../core/service_locator.dart';
 import '../models/models.dart';
 import '../widgets/skeleton.dart';
@@ -43,11 +44,9 @@ class _RechargePageState extends State<RechargePage> {
       _useCustomAmount ? _customAmountController.text.trim() : _selectedAmount;
 
   Future<void> _createPayment() async {
-    final amount = double.tryParse(_effectiveAmount);
-    if (amount == null ||
-        amount < AppConstants.minRechargeAmount ||
-        amount > AppConstants.maxRechargeAmount) {
-      setState(() => _errorMessage = '金额需在 1 – 100000 元之间');
+    final normalizedAmount = normalizePaymentAmount(_effectiveAmount);
+    if (normalizedAmount == null) {
+      setState(() => _errorMessage = '金额需在 1 – 100000 元之间，最多两位小数');
       return;
     }
     setState(() {
@@ -57,7 +56,7 @@ class _RechargePageState extends State<RechargePage> {
     });
     try {
       final order = await deepSeekApi.createPayment(
-        _effectiveAmount,
+        normalizedAmount,
         _selectedMethod,
         terminal: AppConstants.terminalWeb,
       );

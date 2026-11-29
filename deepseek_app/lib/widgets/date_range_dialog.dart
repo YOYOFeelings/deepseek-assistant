@@ -74,7 +74,8 @@ class _DateRangeDialogState extends State<DateRangeDialog> {
 
   void _applyPreset(int days) {
     final end = _limit;
-    final start = end.subtract(Duration(days: days - 1));
+    // 用日期分量做减法，避免 DST 切换区 ±1 小时导致起止日相差一天。
+    final start = DateTime(end.year, end.month, end.day - (days - 1));
     setState(() {
       _start = start;
       _end = end;
