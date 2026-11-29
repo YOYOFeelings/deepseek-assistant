@@ -106,7 +106,18 @@ class DeepSeekApi {
   String? _token;
 
   /// 任意请求拿到 401 / 凭证失效时触发，外层据此自动退回登录页。
-  void Function()? onAuthExpired;
+  ///
+  /// [token] 是触发该请求的凭证标识：只清理这一份会话，避免换账号期间
+  /// 旧凭证的 401 误清新写入的凭证。
+  void Function(String? token)? onAuthExpired;
+
+  /// 幂等门闩：同一份凭证失效只触发一次清理。
+  String? _authExpiredToken;
+
+  /// 登录校验期间用候选凭证发请求：此时的 401/40002/40003 只说明候选凭证
+  /// 无效，不是当前会话过期，不能清掉内存凭证、触发回调或污染幂等门闩。
+  /// 用计数而非布尔，避免并发/嵌套登录时先完成者提前关掉标记。
+  int _loginValidationDepth = 0;
 
   bool get isLoggedIn => _token != null;
 
@@ -118,25 +129,37 @@ class DeepSeekApi {
     _token = await _store.read();
   }
 
-  /// 校验凭证并登录。校验通过才写入安全存储。
+  /// 校验凭证并登录。校验通过才写入内存与安全存储。
+  ///
+  /// 校验过程按候选凭证发请求，但只有校验通过才提交到 [_token]：换账号失败时
+  /// 当前会话原样保留；401 回调按凭证标识比对，不会把「候选凭证无效」误判成当前会话过期。
   Future<UserProfile> login(String webToken) async {
     final trimmed = webToken.trim();
     if (trimmed.isEmpty) {
       throw const ApiException(ApiCodes.clientUnknown, '登录凭证为空');
     }
+    final previous = _token;
     _token = trimmed;
+    _loginValidationDepth++;
     try {
       final profile = await fetchCurrentUser();
+      _token = trimmed;
+      _authExpiredToken = null;
       await _store.save(trimmed);
       return profile;
     } catch (_) {
-      _token = null;
+      // 校验失败一律恢复到调用 login() 前的凭证。401 可能已经动过 _token，
+      // 因此这里无条件写回 previous，保证换账号失败时内存与存储都保留旧会话。
+      _token = previous;
       rethrow;
+    } finally {
+      _loginValidationDepth--;
     }
   }
 
   Future<void> logout() async {
     _token = null;
+    _authExpiredToken = null;
     await _store.clear();
   }
 
@@ -313,6 +336,9 @@ class DeepSeekApi {
     // 账号令牌那组接口在 chat 域，凭证不被接受时只报错，不能把用户踢下线。
     final accountHost = Uri.parse(ApiConfig.accountBaseUrl).host;
     final authGuard = uri.host != accountHost;
+    // 用于「触发本次请求的凭证」标识：401 只清理当时在用的会话，
+    // 换账号期间旧凭证失效不能把刚写入的新凭证一起清掉。
+    final tokenAtRequest = _token;
     final stopwatch = Stopwatch()..start();
     http.Response response;
     try {
@@ -330,35 +356,34 @@ class DeepSeekApi {
     final status = response.statusCode;
     appLog.info('API', '$method $path → $status (${elapsed}ms)');
 
-    // 空响应：网关 502 常见，直接说清楚，别让 JSON 解析抛原始异常。
-    if (response.bodyBytes.isEmpty) {
-      appLog.warn('API', '$method $path 返回空响应（HTTP $status）');
-      throw const ApiException(ApiCodes.badResponse, '服务器返回了空内容，请稍后重试');
-    }
-
-    _checkHttpStatus(status, authGuard: authGuard);
-
     final text = utf8.decode(response.bodyBytes, allowMalformed: true);
     final head = text.trimLeft();
+    // 风控拦截必须先于状态码判断：WAF 常以 403/429 + 验证页回应，
+    // 先看状态会把页面片段丢掉，运行日志里只剩一个状态码。
     if (head.startsWith('<')) {
       // 返回 HTML 基本只有两种可能：被风控拦到验证页，或接口路径已经变了。
       final snippet = text
           .substring(0, math.min(180, text.length))
           .replaceAll(RegExp(r'\s+'), ' ');
-      appLog.error('API', '$method $path 返回 HTML 而不是 JSON', snippet);
+      appLog.error('API', '$method $path 返回 HTML 而不是 JSON',
+          'HTTP $status $snippet');
       throw const ApiException(
         ApiCodes.badResponse,
         '接口返回了网页而不是数据，可能被风控拦截或接口已改版',
       );
     }
-    if (head.isEmpty) {
-      appLog.warn('API', '$method $path 响应体为空白字符');
-      throw const ApiException(ApiCodes.badResponse, '服务器没有返回数据');
+    // 空响应：网关 502 常见，直接说清楚，别让 JSON 解析抛原始异常。
+    if (response.bodyBytes.isEmpty || head.isEmpty) {
+      appLog.warn('API', '$method $path 返回空响应（HTTP $status）');
+      throw const ApiException(ApiCodes.badResponse, '服务器返回了空内容，请稍后重试');
     }
+
+    _checkHttpStatus(status, authGuard: authGuard, tokenAtRequest: tokenAtRequest);
 
     final payload = _decodeJson(response.bodyBytes, path: path);
     return (
-      data: _unwrap(payload, authGuard: authGuard),
+      data: _unwrap(payload,
+          authGuard: authGuard, tokenAtRequest: tokenAtRequest),
       headers: response.headers
     );
   }
@@ -380,6 +405,21 @@ class DeepSeekApi {
     }
   }
 
+  /// 401 / 网关凭证失效：只有请求时的凭证仍是当前凭证，才触发退登录。
+  ///
+  /// 换账号校验期间旧凭证的 401 不会清掉刚验证通过的新会话。
+  void _handleAuthExpired(String? tokenAtRequest) {
+    // 登录校验用的是候选凭证，它的 401 不是会话过期；交给 login() 的 catch
+    // 恢复旧会话即可，避免误清 token、误触发 UI 回登录页或污染幂等门闩。
+    if (_loginValidationDepth > 0) return;
+    if (tokenAtRequest == null || tokenAtRequest != _token) return;
+    if (_authExpiredToken == tokenAtRequest) return;
+    _authExpiredToken = tokenAtRequest;
+    _token = null;
+    appLog.warn('API', '凭证失效（HTTP 401），退回登录页');
+    onAuthExpired?.call(tokenAtRequest);
+  }
+
   ApiException _timeoutOrNetworkError(Object error) {
     final text = error.toString();
     if (text.contains('TimeoutException')) {
@@ -388,12 +428,14 @@ class DeepSeekApi {
     return ApiException(ApiCodes.network, '网络错误：$error');
   }
 
-  void _checkHttpStatus(int status, {bool authGuard = true}) {
+  void _checkHttpStatus(
+    int status, {
+    bool authGuard = true,
+    String? tokenAtRequest,
+  }) {
     if (status == HttpStatus.unauthorized) {
       if (authGuard) {
-        _token = null;
-        appLog.warn('API', '凭证失效（HTTP 401），退回登录页');
-        onAuthExpired?.call();
+        _handleAuthExpired(tokenAtRequest);
         throw const ApiException(ApiCodes.invalidToken, '登录凭证无效或已过期，请重新登录');
       }
       appLog.warn('API', '账号接口拒绝了当前凭证（HTTP 401）');
@@ -422,7 +464,11 @@ class DeepSeekApi {
   }
 
   /// 拆 {code,msg,data:{biz_code,biz_msg,biz_data}} 三层外壳。
-  dynamic _unwrap(dynamic payload, {bool authGuard = true}) {
+  dynamic _unwrap(
+    dynamic payload, {
+    bool authGuard = true,
+    String? tokenAtRequest,
+  }) {
     if (payload is! Map) {
       throw const ApiException(ApiCodes.badResponse, '上游返回格式异常');
     }
@@ -432,8 +478,7 @@ class DeepSeekApi {
       if (gatewayCode == ApiCodes.invalidToken ||
           gatewayCode == ApiCodes.missingToken) {
         if (authGuard) {
-          _token = null;
-          onAuthExpired?.call();
+          _handleAuthExpired(tokenAtRequest);
           throw const ApiException(ApiCodes.invalidToken, '登录凭证无效或已过期');
         }
         throw const ApiException(ApiCodes.invalidToken, '账号服务不认当前凭证，请重新登录后再试');

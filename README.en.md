@@ -41,7 +41,7 @@ Don't want to build it yourself? Download the APK directly — available on both
 - **Local cache**: overview, API keys, billing history, account info and devices are encrypted and cached per account, so pages no longer flash a skeleton every time
 - **Runtime logs**: empty responses, non-JSON responses and risk-control blocks are recorded and can be copied from Profile → Runtime logs
 - **Auto update**: checks GitHub Releases, ships 12 mirror routes, speed-tests them, resumes downloads, runs in the background with a notification, draws a wave progress bar and launches the system installer
-- **Session expiry**: any 401 clears local state and returns to the sign-in page
+- **Session expiry**: a 401 from platform-domain APIs clears local state and returns to the sign-in page; a 401 from chat-domain login-device APIs (list/revoke/logout-all) only shows an error without clearing the session, so the current device is not signed out by mistake. Gateway codes 40002/40003 follow the same domain rule.
 - **Dark mode**: follows the system, with a manual switch in settings
 
 ## UI reference

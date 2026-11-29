@@ -139,6 +139,9 @@ class AuthGate extends StatefulWidget {
 class _AuthGateState extends State<AuthGate> {
   late bool _isLoggedIn;
 
+  /// 与 API 层共用同一份幂等门闩：同一凭证的多次 401 只清一次会话。
+  String? _clearedToken;
+
   @override
   void initState() {
     super.initState();
@@ -153,11 +156,14 @@ class _AuthGateState extends State<AuthGate> {
     super.dispose();
   }
 
-  void _handleAuthExpired() {
-    if (!_isLoggedIn) return;
+  void _handleAuthExpired(String? token) {
+    // 换账号时旧凭证的 401 带的是旧 token，不能清掉刚登录的新会话。
+    if (token != deepSeekApi.token) return;
+    if (_clearedToken == token) return;
+    _clearedToken = token;
     // 可能在任意异步回调里触发，等这一帧结束再改状态。
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted || !_isLoggedIn) return;
+      if (!mounted) return;
       setState(() => _isLoggedIn = false);
       dataCache.clear();
       WebSession.clear();
@@ -167,6 +173,7 @@ class _AuthGateState extends State<AuthGate> {
 
   /// 登录成功后按新 token 重新加载缓存，避免换账号串数据。
   Future<void> _handleLogin() async {
+    _clearedToken = null;
     await dataCache.init();
     if (mounted) setState(() => _isLoggedIn = true);
   }
