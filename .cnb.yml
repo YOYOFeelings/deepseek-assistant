@@ -19,8 +19,18 @@ main:
           image: alpine:3.20
           script: |
             set -e
-            if [ -z "${GITHUB_TOKEN}" ]; then
-              echo "未配置 GITHUB_TOKEN，跳过 GitHub 同步。请到密钥仓库 YOYOFeelings/key 的 github.yml 填入。"
+            # 兼容密钥仓库两种写法：顶层 GITHUB_TOKEN，或 env 包裹（CNB 深层平铺为 env_GITHUB_TOKEN）
+            TOKEN=""
+            for name in GITHUB_TOKEN env_GITHUB_TOKEN; do
+              v=$(printenv "$name" 2>/dev/null || true)
+              if [ -n "$v" ]; then
+                echo "检测到令牌变量 $name (长度 ${#v})"
+                TOKEN="$v"; break
+              fi
+            done
+            if [ -z "$TOKEN" ]; then
+              echo "未检测到 GITHUB_TOKEN，跳过同步。含 TOKEN 的变量名："
+              printenv | grep -ioE '^[A-Za-z_][A-Za-z0-9_]*TOKEN[A-Za-z0-9_]*' | sort -u || true
               exit 0
             fi
             apk add --no-cache git sed
@@ -35,7 +45,7 @@ main:
             else
               echo "README 无平台差异，无需额外提交。"
             fi
-            git push "https://x-access-token:${GITHUB_TOKEN}@github.com/YOYOFeelings/deepseek-assistant.git" HEAD:main --force
+            git push "https://x-access-token:${TOKEN}@github.com/YOYOFeelings/deepseek-assistant.git" HEAD:main --force
   api_trigger:
     - git:
         submodules: false
@@ -46,8 +56,18 @@ main:
           image: alpine:3.20
           script: |
             set -e
-            if [ -z "${GITHUB_TOKEN}" ]; then
-              echo "未配置 GITHUB_TOKEN，跳过 GitHub 同步。请到密钥仓库 YOYOFeelings/key 的 github.yml 填入。"
+            # 兼容密钥仓库两种写法：顶层 GITHUB_TOKEN，或 env 包裹（CNB 深层平铺为 env_GITHUB_TOKEN）
+            TOKEN=""
+            for name in GITHUB_TOKEN env_GITHUB_TOKEN; do
+              v=$(printenv "$name" 2>/dev/null || true)
+              if [ -n "$v" ]; then
+                echo "检测到令牌变量 $name (长度 ${#v})"
+                TOKEN="$v"; break
+              fi
+            done
+            if [ -z "$TOKEN" ]; then
+              echo "未检测到 GITHUB_TOKEN，跳过同步。含 TOKEN 的变量名："
+              printenv | grep -ioE '^[A-Za-z_][A-Za-z0-9_]*TOKEN[A-Za-z0-9_]*' | sort -u || true
               exit 0
             fi
             apk add --no-cache git sed
@@ -62,4 +82,4 @@ main:
             else
               echo "README 无平台差异，无需额外提交。"
             fi
-            git push "https://x-access-token:${GITHUB_TOKEN}@github.com/YOYOFeelings/deepseek-assistant.git" HEAD:main --force
+            git push "https://x-access-token:${TOKEN}@github.com/YOYOFeelings/deepseek-assistant.git" HEAD:main --force
