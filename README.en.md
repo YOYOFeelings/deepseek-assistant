@@ -21,7 +21,7 @@ App name **Deepseek KRY**, package `io.github.deepseek.kry`. The new package id 
 
 ## Download
 
-Don't want to build it yourself? Grab the APK from the [Releases](https://cnb.cool/YOYOFeelings/deepseek-assistant/-/releases) page.
+Don't want to build it yourself? Grab the APK from the [Releases](https://github.com/YOYOFeelings/deepseek-assistant/releases) page.
 
 **Release-signed starting v2.0.5**; uninstall the old version before installing (signatures differ). Allow installation from unknown sources. Supports arm64-v8a, armeabi-v7a and x86_64 on Android 6.0 and above.
 

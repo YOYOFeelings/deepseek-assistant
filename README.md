@@ -21,7 +21,7 @@
 
 ## 下载
 
-不想自己编译，可直接从 [Releases](https://cnb.cool/YOYOFeelings/deepseek-assistant/-/releases) 下载 APK 安装。
+不想自己编译，可直接从 [Releases](https://github.com/YOYOFeelings/deepseek-assistant/releases) 下载 APK 安装。
 
 **v2.0.5 起使用正式签名**；从旧版覆盖安装需先卸载旧版（签名不同）。安装时需允许「未知来源」。支持 arm64-v8a / armeabi-v7a / x86_64，Android 6.0 及以上。
 
