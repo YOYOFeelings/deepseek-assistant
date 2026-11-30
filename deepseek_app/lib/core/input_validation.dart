@@ -28,8 +28,12 @@ bool isValidSmsCode(String value) {
 /// 归一化充值金额。
 ///
 /// `double.tryParse('NaN')` 会成功，且 `NaN < min` / `NaN > max` 均为 false，
-/// 所以必须显式用 `isFinite` 拦掉 NaN 与各类无穷大。越界与非法输入返回 null，
-/// 合法值统一保留两位小数，杜绝指数写法与多余小数位原样透传到下单接口。
+/// 所以必须显式用 `isFinite` 拦掉 NaN 与各类无穷大。越界与非法输入返回 null。
+///
+/// 关键：DeepSeek 官方 `/api/v1/payments` 的 CNY 金额只接受【整数元字符串】。
+/// 官网充值输入框只允许数字（正则 /^\d*$/，范围 1–100000），从不产生小数；
+/// 传 '50.00' 这类带小数点的值会被网关判为 INVALID_AMOUNT。因此这里统一
+/// 四舍五入到整数元再输出，既杜绝指数写法透传，也对齐官方下单契约。
 String? normalizePaymentAmount(String raw) {
   final value = double.tryParse(raw.trim());
   if (value == null || !value.isFinite) return null;
@@ -37,5 +41,11 @@ String? normalizePaymentAmount(String raw) {
       value > AppConstants.maxRechargeAmount) {
     return null;
   }
-  return value.toStringAsFixed(2);
+  // 四舍五入到整数元：官方 CNY 充值只认整数，小数一律并入最接近的整元。
+  final rounded = value.round();
+  if (rounded < AppConstants.minRechargeAmount ||
+      rounded > AppConstants.maxRechargeAmount) {
+    return null;
+  }
+  return rounded.toString();
 }

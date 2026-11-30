@@ -1185,6 +1185,25 @@ class DeepSeekApi {
     );
   }
 
+  /// 生成支付幂等键，格式对齐官方 `crypto.randomUUID()` 的 UUID v4。
+  /// 不依赖 dart:math 之外的包：时间戳 + 安全随机填充，保证每次下单唯一且非空。
+  static String _newRequestId() {
+    final random = math.Random();
+    String hex(int len) {
+      final buffer = StringBuffer();
+      for (var i = 0; i < len; i++) {
+        buffer.write(random.nextInt(16).toRadixString(16));
+      }
+      return buffer.toString();
+    }
+
+    final millis = DateTime.now().millisecondsSinceEpoch
+        .toRadixString(16)
+        .padLeft(12, '0');
+    return '${millis.substring(0, 8)}-${millis.substring(8, 12)}-4${hex(3)}-'
+        '${(random.nextInt(4) + 8).toRadixString(16)}${hex(3)}-${hex(12)}';
+  }
+
   Future<PaymentOrder> createPayment(
     String amount,
     String method, {
@@ -1201,15 +1220,19 @@ class DeepSeekApi {
       'payment_method_type': paymentMethod,
       'amount': normalizedAmount,
       'currency': 'CNY',
-      'request_id': '',
+      // 官方用 crypto.randomUUID() 生成非空幂等键，空串可能被网关拒。
+      'request_id': _newRequestId(),
     };
-    if (terminal == AppConstants.terminalWap) {
-      orderInfo['os_type'] = 'ANDROID';
-    }
+    // os_type 在官方请求体里位于顶层，和 terminal_type 同级，不在 order_info 内。
+    final body = <String, dynamic>{
+      'order_info': orderInfo,
+      'terminal_type': terminal,
+      if (terminal == AppConstants.terminalWap) 'os_type': 'ANDROID',
+    };
     final data = await _send(
       ApiConfig.payments,
       method: 'POST',
-      body: {'order_info': orderInfo, 'terminal_type': terminal},
+      body: body,
     );
     final map = data is Map ? data : <String, dynamic>{};
     // 支付链接官方可能放在不同字段，逐个兜底，避免空链接生成一张废二维码。

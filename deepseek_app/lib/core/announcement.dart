@@ -194,6 +194,21 @@ class AnnouncementRepository {
   /// 内置公告：带分类、版本号与日期，重要公告排在最前。
   static final List<Announcement> _builtIn = <Announcement>[
     Announcement(
+      id: '2026-11-30-v208',
+      title: 'Deepseek KRY v2.0.8 发布',
+      category: '更新',
+      publishedAt: DateTime(2026, 11, 30),
+      important: true,
+      markdown: '''
+## v2.0.8 更新说明
+
+紧急修复两个影响使用的问题，建议所有 v2.0.7 用户升级。
+
+- **修复充值下单失败**：v2.0.7 把金额写成 `50.00` 导致官方拒绝（`INVALID_AMOUNT`），现改回官方要求的**整数元**，充值恢复正常
+- **修复检查更新失败**：CNB 的 Releases 接口需登录，匿名检查一直报 401；现改为读取公开版本清单，无需登录即可检查更新
+''',
+    ),
+    Announcement(
       id: '2026-11-30-v207',
       title: 'Deepseek KRY v2.0.7 发布',
       category: '更新',

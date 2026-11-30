@@ -14,11 +14,14 @@ import 'package:deepseek_app/core/constants.dart';
 
 void main() {
   late List<String> submittedAmounts;
+  late http.Request? lastRequest;
   late DeepSeekApi api;
 
   setUp(() {
     submittedAmounts = <String>[];
+    lastRequest = null;
     final client = MockClient((request) async {
+      lastRequest = request;
       final body = jsonDecode(request.body) as Map<String, dynamic>;
       final order = body['order_info'] as Map<String, dynamic>;
       submittedAmounts.add('${order['amount']}');
@@ -60,10 +63,31 @@ void main() {
     expect(submittedAmounts, isEmpty);
   });
 
-  test('valid decimal amounts are normalized before submission', () async {
+  test('valid amounts are normalized to integer yuan before submission', () async {
+    // 官方 CNY 充值只认整数元，小数必须并入整元，否则 INVALID_AMOUNT。
     final order = await api.createPayment('12.5', AppConstants.payWechat);
-    expect(submittedAmounts, ['12.50']);
-    expect(order.amount, '12.50');
+    expect(submittedAmounts, ['13']);
+    expect(order.amount, '13');
+  });
+
+  test('request_id is a non-empty UUID-like id', () async {
+    await api.createPayment('50', AppConstants.payWechat);
+    final request = lastRequest;
+    expect(request, isNotNull);
+    final body = jsonDecode(request!.body) as Map<String, dynamic>;
+    final order = body['order_info'] as Map<String, dynamic>;
+    final rid = '${order['request_id'] ?? ''}';
+    expect(rid, isNotEmpty);
+    expect(rid, matches(r'^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$'));
+  });
+
+  test('os_type sits at body top level, not inside order_info', () async {
+    await api.createPayment('50', AppConstants.payWechat,
+        terminal: AppConstants.terminalWap);
+    final body = jsonDecode(lastRequest!.body) as Map<String, dynamic>;
+    expect(body['os_type'], 'ANDROID');
+    final order = body['order_info'] as Map<String, dynamic>;
+    expect(order.containsKey('os_type'), isFalse);
   });
 
   test('Infinity and out-of-range amounts remain rejected', () async {

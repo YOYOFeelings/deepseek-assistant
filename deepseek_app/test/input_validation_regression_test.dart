@@ -34,11 +34,14 @@ void main() {
       expect(normalizePaymentAmount('100001'), isNull);
     });
 
-    test('valid amounts are normalized to 2 decimal places', () {
-      expect(normalizePaymentAmount('10'), '10.00');
-      expect(normalizePaymentAmount('12.5'), '12.50');
-      expect(normalizePaymentAmount(' 100000 '), '100000.00');
-      expect(normalizePaymentAmount('9.999'), '10.00');
+    test('valid amounts are normalized to integer yuan (official API contract)', () {
+      // DeepSeek 官方 /api/v1/payments 的 CNY 金额只接受整数元字符串，
+      // 传 '50.00' 这类带小数点的值会被判为 INVALID_AMOUNT。
+      expect(normalizePaymentAmount('10'), '10');
+      expect(normalizePaymentAmount('12.5'), '13');
+      expect(normalizePaymentAmount(' 100000 '), '100000');
+      expect(normalizePaymentAmount('9.999'), '10');
+      expect(normalizePaymentAmount('50'), '50');
     });
   });
 

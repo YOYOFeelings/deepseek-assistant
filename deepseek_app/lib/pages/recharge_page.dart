@@ -62,7 +62,7 @@ class _RechargePageState extends State<RechargePage> {
   Future<void> _createPayment() async {
     final normalizedAmount = normalizePaymentAmount(_effectiveAmount);
     if (normalizedAmount == null) {
-      setState(() => _errorMessage = '金额需在 1 – 100000 元之间，最多两位小数');
+      setState(() => _errorMessage = '金额需在 1 – 100000 元之间');
       return;
     }
     _pollTimer?.cancel();
@@ -223,10 +223,10 @@ class _RechargePageState extends State<RechargePage> {
                 ? TextField(
                     key: const ValueKey('custom'),
                     controller: _customAmountController,
-                    keyboardType:
-                        const TextInputType.numberWithOptions(decimal: true),
+                    // 官方 CNY 充值只接受整数元，键盘直接收起小数位，减少输入摩擦。
+                    keyboardType: TextInputType.number,
                     decoration: const InputDecoration(
-                      labelText: '自定义金额（元）',
+                      labelText: '自定义金额（元，整数）',
                       prefixText: '¥ ',
                       border: OutlineInputBorder(),
                     ),

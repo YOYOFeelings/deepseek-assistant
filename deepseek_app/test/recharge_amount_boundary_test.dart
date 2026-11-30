@@ -68,9 +68,9 @@ void main() {
     expect(submittedAmounts, isEmpty);
   });
 
-  test('valid decimal amount is accepted and forwarded unchanged', () async {
+  test('valid amount is forwarded as integer yuan', () async {
     await api.createPayment('12.50', AppConstants.payWechat);
-    expect(submittedAmounts, ['12.50']);
+    expect(submittedAmounts, ['13']);
   });
 
   test('zero and negative amounts are rejected', () async {

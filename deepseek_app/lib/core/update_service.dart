@@ -199,10 +199,14 @@ class UpdateService {
   static String get _latestApi =>
       'https://api.github.com/repos/${GitHubConfig.owner}/${GitHubConfig.repo}/releases/latest';
 
-  /// CNB 源 API。Release 结构与 GitHub 兼容，共用 _parseRelease。
-  /// CNB 国内直连速度快，且不需要任何加速代理。
+  /// CNB 源版本清单。
+  ///
+  /// CNB 的 `api.cnb.cool/.../-/releases` 必须登录，匿名请求会返回 401，
+  /// 客户端无法在未经用户授权的情况下调用。改用仓库内公开的 `version.json`，
+  /// 经 CNB raw 端点匿名读取（不存在返回 404），结构与 GitHub release 对齐，
+  /// 共用 _parseRelease。国内直连快，无需任何加速代理。
   static const String _cnbLatestApi =
-      'https://api.cnb.cool/YOYOFeelings/deepseek-assistant/-/releases';
+      'https://cnb.cool/YOYOFeelings/deepseek-assistant/-/git/raw/main/version.json?raw=1';
 
   /// 当前是否使用 CNB 下载源。
   bool get useCnb => _prefs.downloadSource == 'cnb';
@@ -227,8 +231,11 @@ class UpdateService {
         if (response.statusCode != 200) {
           throw UpdateException('服务器返回 ${response.statusCode}');
         }
-        final data = jsonDecode(utf8.decode(response.bodyBytes));
-        // CNB 的 /releases 返回列表，取第一个（接口按发布时间倒序）。
+        // raw 文件可能带 BOM 或首尾空白，trim 后再解码。
+        final decoded = utf8.decode(response.bodyBytes).replaceFirst('\uFEFF', '').trim();
+        final data = jsonDecode(decoded);
+        // GitHub 的 /releases/latest 返回单个对象；CNB 的 version.json 也是单个对象。
+        // 保留列表分支以兼容旧版「CNB /releases 返回数组」的解析。
         dynamic releaseBody = data;
         if (data is List) {
           if (data.isEmpty) {
