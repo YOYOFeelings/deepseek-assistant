@@ -72,6 +72,48 @@ beta:
               "https://uploads.github.com/repos/YOYOFeelings/deepseek-assistant/releases/$RID/assets?name=$APK_NAME"
             rm -f "/tmp/$APK_NAME"
             echo "测试版同步完成：$TAG + $APK_NAME"
+  # 真正的 APK 构建事件：在 CNB 上编译 Flutter release 包。
+  # 用 API/页面触发 api_trigger_build，产物放到工作区 apk-out/ 供下载。
+  # 不自动覆盖 GitHub Release（避免 force push / 误发布），确认无误后再走上面的同步。
+  api_trigger_build:
+    - git:
+        submodules: false
+      docker:
+        image: docker.cnb.cool/liweijie0812/docker/flutter-npc:latest
+        volumes:
+          - /root/.gradle:cow
+          - /root/.pub-cache:cow
+      stages:
+        - name: 环境自检
+          script: |
+            set -e
+            echo "=== 切换到项目要求的 Flutter 版本 ==="
+            flutter-version 3.47.3 --version
+            java -version 2>&1 | head -2
+            echo "ANDROID_HOME=$ANDROID_HOME"
+        - name: 安装依赖
+          script: |
+            set -e
+            cd deepseek_app
+            flutter-version 3.47.3 pub get
+            # pub get 会自动生成 android/local.properties 并写入当前 SDK 路径，
+            # settings.gradle.kts 依赖它，这里确认已就绪。
+            test -s android/local.properties && cat android/local.properties
+        - name: 编译 release APK
+          script: |
+            set -e
+            cd deepseek_app
+            # 无 key.properties 时 build.gradle.kts 自动回退 debug 签名，产物仍可安装。
+            flutter-version 3.47.3 build apk --release
+            ls -lh build/app/outputs/flutter-apk/
+        - name: 收集 APK 产物
+          script: |
+            set -e
+            mkdir -p apk-out
+            cp deepseek_app/build/app/outputs/flutter-apk/app-release.apk \
+               apk-out/Deepseek-KRY-beta-build.apk
+            sha256sum apk-out/Deepseek-KRY-beta-build.apk
+            ls -lh apk-out/
   api_trigger:
     - git:
         submodules: false
