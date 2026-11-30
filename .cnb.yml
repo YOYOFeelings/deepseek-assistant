@@ -103,6 +103,23 @@ beta:
           script: |
             set -e
             cd deepseek_app
+            # Maven Central 在 CNB Runner 上偶发 429 限流。把 init 脚本放进
+            # ~/.gradle/init.d/，Gradle 会自动加载，把仓库统一替换为腾讯镜像。
+            mkdir -p /root/.gradle/init.d
+            cat > /root/.gradle/init.d/tencent-mirror.gradle <<'GRADLE'
+            settingsEvaluated { settings ->
+              settings.pluginManagement.repositories {
+                clear()
+                maven { url 'https://mirrors.tencent.com/nexus/repository/gradle-plugins/' }
+                maven { url 'https://mirrors.tencent.com/nexus/repository/maven-public/' }
+              }
+              settings.dependencyResolutionManagement.repositories {
+                clear()
+                maven { url 'https://mirrors.tencent.com/nexus/repository/maven-public/' }
+                maven { url 'https://mirrors.tencent.com/nexus/repository/gradle-plugins/' }
+              }
+            }
+            GRADLE
             # 无 key.properties 时 build.gradle.kts 自动回退 debug 签名，产物仍可安装。
             flutter-version 3.47.3 build apk --release
             ls -lh build/app/outputs/flutter-apk/
