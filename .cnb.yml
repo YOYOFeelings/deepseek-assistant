@@ -130,11 +130,9 @@ beta:
                   maven { url 'https://mirrors.tencent.com/nexus/repository/maven-public/' }
                   maven { url 'https://mirrors.tencent.com/nexus/repository/gradle-plugins/' }
                 }
-                proj.repositories {
-                  clear()
-                  maven { url 'https://mirrors.tencent.com/nexus/repository/maven-public/' }
-                  maven { url 'https://mirrors.tencent.com/nexus/repository/gradle-plugins/' }
-                }
+                // 注意：不要动 proj.repositories，项目为 PREFER_SETTINGS 模式，
+                // 往 project 级加仓库会报 “prefer settings repositories” 错误。
+                // 项目依赖解析已由 settingsEvaluated 里的 dependencyResolutionManagement 覆盖。
               }
             }
             GRADLE
