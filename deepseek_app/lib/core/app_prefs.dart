@@ -54,15 +54,20 @@ class AppPrefs {
 
   ThemeMode themeMode = ThemeMode.system;
 
-  /// 导航栏样式：standard（Material 底部栏）/ glass（悬浮液态玻璃）。
-  /// 默认悬浮玻璃，设置页可随时切回经典样式。
-  String navBarStyle = 'glass';
+  /// 导航栏样式：
+  /// - liquid（默认）：flutter_liquid_glass_kit 的液态玻璃，胶囊跟手拖拽形变；
+  /// - glass：项目自研悬浮玻璃，支持四边停靠与长按拖拽换边；
+  /// - standard：Material 3 系统底部栏。
+  /// 默认值随大版本更新为 liquid，设置页可随时切回另两种。
+  String navBarStyle = 'liquid';
 
   /// 悬浮导航栏停靠位置（底部/左/右/顶 + 沿边偏移），长按拖拽后保存。
+  /// 仅 glass 样式使用；liquid 固定在底部。
   GlassNavPosition navBarPosition = GlassNavPosition.defaultPosition;
 
   static const String _navStandard = 'standard';
   static const String _navGlass = 'glass';
+  static const String _navLiquid = 'liquid';
 
   /// 匿名设备标识，登录接口需要。只在本地生成，不含任何硬件信息。
   String deviceId = '';
@@ -124,8 +129,11 @@ class AppPrefs {
     }
   }
 
-  String _parseNavBarStyle(dynamic value) =>
-      value == _navStandard ? _navStandard : _navGlass;
+  String _parseNavBarStyle(dynamic value) {
+    if (value == _navStandard) return _navStandard;
+    if (value == _navGlass) return _navGlass;
+    return _navLiquid;
+  }
 
   String _newDeviceId() {
     const hex = '0123456789abcdef';
@@ -174,4 +182,4 @@ final ValueNotifier<ThemeMode> themeModeNotifier =
 
 /// 导航栏样式。设置页改这里，主页壳监听后立即切换，不需要重启。
 final ValueNotifier<String> navBarStyleNotifier =
-    ValueNotifier<String>('glass');
+    ValueNotifier<String>('liquid');

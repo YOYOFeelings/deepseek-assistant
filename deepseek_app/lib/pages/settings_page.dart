@@ -224,8 +224,13 @@ class _SettingsPageState extends State<SettingsPage> {
                   SegmentedButton<String>(
                     segments: const [
                       ButtonSegment(
+                        value: 'liquid',
+                        label: Text('液态玻璃'),
+                        icon: Icon(Icons.waves, size: 16),
+                      ),
+                      ButtonSegment(
                         value: 'glass',
-                        label: Text('悬浮玻璃'),
+                        label: Text('悬浮'),
                         icon: Icon(Icons.blur_on, size: 16),
                       ),
                       ButtonSegment(
@@ -242,9 +247,11 @@ class _SettingsPageState extends State<SettingsPage> {
                   ),
                   const SizedBox(height: 6),
                   Text(
-                    appPrefs.navBarStyle == 'glass'
-                        ? '悬浮液态玻璃，随主题明暗自动适配'
-                        : '系统默认的 Material 底部栏',
+                    switch (appPrefs.navBarStyle) {
+                      'liquid' => '液态玻璃，胶囊可拖拽形变，随主题明暗适配',
+                      'glass' => '悬浮玻璃，可长按拖拽停靠到任意边',
+                      _ => '系统默认的 Material 底部栏',
+                    },
                     style: TextStyle(
                       fontSize: 11,
                       color: scheme.onSurfaceVariant,

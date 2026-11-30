@@ -15,6 +15,7 @@ import '../pages/profile_page.dart';
 import '../pages/recharge_page.dart';
 import '../pages/recharge_records_page.dart';
 import 'glass_nav_bar.dart';
+import 'liquid_nav_bar.dart';
 import 'update_dialog.dart';
 
 /// 主页壳，承载底部导航与各功能页。
@@ -142,12 +143,17 @@ class _HomeShellState extends State<HomeShell> {
     return ValueListenableBuilder<String>(
       valueListenable: navBarStyleNotifier,
       builder: (context, style, _) {
+        // liquid 与 glass 都是悬浮栏，页面需延伸到栏后并留出底部空间；
+        // standard 用系统底部栏，页面不需要额外留白。
+        final floating = style == 'liquid' || style == 'glass';
+        final liquid = style == 'liquid';
         final glass = style == 'glass';
         final bottomPad = MediaQuery.viewPaddingOf(context).bottom;
         return Scaffold(
           // 悬浮样式下页面延伸到栏后面，玻璃才能透出下层内容。
-          extendBody: glass,
+          extendBody: floating,
           body: NotificationListener<ScrollNotification>(
+            // 只有自研 glass 用手写的显隐；liquid 交给包自身的滚动折叠。
             onNotification: glass ? _onScrollNotification : null,
             child: Stack(
               children: [
@@ -160,13 +166,19 @@ class _HomeShellState extends State<HomeShell> {
                         // 悬浮栏浮在页面上，给底部留出空间，
                         // 保证「我的」页最后一个退出登录卡片能完整滚出来点到。
                         padding: EdgeInsets.only(
-                          bottom: glass ? 96 + bottomPad : 0,
+                          bottom: floating ? 96 + bottomPad : 0,
                         ),
                         child: page,
                       ),
                   ],
                 ),
-                if (glass)
+                if (liquid)
+                  LiquidNavBar(
+                    selectedIndex: _currentIndex,
+                    onDestinationSelected: _selectPage,
+                    destinations: _destinations,
+                  )
+                else if (glass)
                   GlassNavBar(
                     selectedIndex: _currentIndex,
                     onDestinationSelected: _selectPage,
@@ -178,7 +190,7 @@ class _HomeShellState extends State<HomeShell> {
               ],
             ),
           ),
-          bottomNavigationBar: glass
+          bottomNavigationBar: floating
               ? null
               : NavigationBar(
                   selectedIndex: _currentIndex,
