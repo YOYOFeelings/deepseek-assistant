@@ -107,6 +107,7 @@ beta:
             # ~/.gradle/init.d/，Gradle 会自动加载，把仓库统一替换为腾讯镜像。
             mkdir -p /root/.gradle/init.d
             cat > /root/.gradle/init.d/tencent-mirror.gradle <<'GRADLE'
+            // 1) plugin 解析与全局依赖解析走腾讯镜像
             settingsEvaluated { settings ->
               settings.pluginManagement.repositories {
                 clear()
@@ -117,6 +118,23 @@ beta:
                 clear()
                 maven { url 'https://mirrors.tencent.com/nexus/repository/maven-public/' }
                 maven { url 'https://mirrors.tencent.com/nexus/repository/gradle-plugins/' }
+              }
+            }
+            // 2) 每个项目（含 flutter 插件子项目）的 buildscript classpath 也替换，
+            //    否则 AGP 通过 jaxb 间接依赖的 istack/activation 仍走 Maven Central 被 429。
+            //    projectsLoaded 确保所有子项目都已加入后再逐个替换。
+            gradle.projectsLoaded { g ->
+              g.rootProject.allprojects { proj ->
+                proj.buildscript.repositories {
+                  clear()
+                  maven { url 'https://mirrors.tencent.com/nexus/repository/maven-public/' }
+                  maven { url 'https://mirrors.tencent.com/nexus/repository/gradle-plugins/' }
+                }
+                proj.repositories {
+                  clear()
+                  maven { url 'https://mirrors.tencent.com/nexus/repository/maven-public/' }
+                  maven { url 'https://mirrors.tencent.com/nexus/repository/gradle-plugins/' }
+                }
               }
             }
             GRADLE
