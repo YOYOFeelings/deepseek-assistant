@@ -72,6 +72,8 @@ class _UpdateDialogState extends State<UpdateDialog> {
 
   bool _downloading = false;
   int? _downloadId;
+  String? _multiDownloadId;
+  StreamSubscription<DownloadStatus>? _progressSub;
   DownloadStatus? _status;
   Timer? _pollTimer;
   int _lastBytes = 0;
@@ -85,6 +87,7 @@ class _UpdateDialogState extends State<UpdateDialog> {
   @override
   void dispose() {
     _pollTimer?.cancel();
+    _progressSub?.cancel();
     super.dispose();
   }
 
@@ -116,8 +119,8 @@ class _UpdateDialogState extends State<UpdateDialog> {
   Future<void> _startDownload() async {
     final proxy = updateService.resolveProxy(_proxyId);
     final url = proxy.wrap(widget.info.apkUrl);
+
     setState(() {
-      _downloading = true;
       _error = null;
       _status = null;
       _downloaded = false;
@@ -125,25 +128,112 @@ class _UpdateDialogState extends State<UpdateDialog> {
       _lastBytes = 0;
       _lastTick = DateTime.now();
     });
-    final id = await NativeBridge.startDownload(
+
+    // 先查本地：已下过且大小匹配的安装包直接复用，不再重复下载。
+    // 这也是「划掉后台重进还要重新下」的根治点。
+    final existing = await NativeBridge.checkExistingApk(
+      _fileName,
+      expectedSize: widget.info.apkSize,
+    );
+    if (!mounted) return;
+    if (existing.usable) {
+      setState(() {
+        _downloading = false;
+        _downloaded = true;
+        _localPath = existing.path;
+      });
+      appLog.info('Update', '复用本地安装包', existing.path);
+      return;
+    }
+
+    setState(() => _downloading = true);
+
+    // 订阅原生 5 线程下载的进度推送。
+    _progressSub?.cancel();
+    _progressSub = NativeBridge.downloadProgress.listen(_onProgress);
+
+    final id = await NativeBridge.startMultiDownload(
       url: url,
-      fileName: _fileName,
-      title: 'Deepseek KRY ${widget.info.version}',
+      path: _fileName,
+      size: widget.info.apkSize,
     );
     if (!mounted) return;
     if (id == null) {
+      // 多线程下载不可用（老 ROM 等）时退回系统 DownloadManager。
+      _progressSub?.cancel();
+      _progressSub = null;
+      appLog.warn('Update', '多线程下载不可用，回退系统下载');
+      final fallbackId = await NativeBridge.startDownload(
+        url: url,
+        fileName: _fileName,
+        title: 'Deepseek KRY ${widget.info.version}',
+      );
+      if (!mounted) return;
+      if (fallbackId == null) {
+        setState(() {
+          _downloading = false;
+          _error = '无法启动下载，换个线路再试';
+        });
+        return;
+      }
+      _downloadId = fallbackId;
+      _pollTimer?.cancel();
+      _pollTimer = Timer.periodic(
+        const Duration(milliseconds: 700),
+        (_) => _poll(fallbackId),
+      );
+      return;
+    }
+    _multiDownloadId = id;
+    setState(() {
+      _status = DownloadStatus(
+        state: 'running',
+        downloadedBytes: 0,
+        totalBytes: widget.info.apkSize,
+        localPath: '',
+        reason: id,
+        progressPercent: 0,
+      );
+    });
+  }
+
+  /// 处理原生 5 线程下载进度。
+  void _onProgress(DownloadStatus status) {
+    if (!mounted || !_downloading) return;
+    // 只认本次任务的进度，忽略其它任务残留推送。
+    if (_multiDownloadId != null && status.reason.isNotEmpty &&
+        status.reason != _multiDownloadId) {
+      return;
+    }
+
+    final now = DateTime.now();
+    final seconds = now.difference(_lastTick).inMilliseconds / 1000;
+    if (seconds > 0 && status.downloadedBytes >= _lastBytes) {
+      _speedBps = ((status.downloadedBytes - _lastBytes) / seconds).round();
+    }
+    _lastBytes = status.downloadedBytes;
+    _lastTick = now;
+
+    if (status.isDone) {
+      _progressSub?.cancel();
       setState(() {
         _downloading = false;
-        _error = '无法启动下载，换个线路再试';
+        _downloaded = true;
+        _status = status;
+        _localPath = status.localPath;
+      });
+      appLog.info('Update', '5 线程下载完成', status.localPath);
+      return;
+    }
+    if (status.state == 'failed') {
+      _progressSub?.cancel();
+      setState(() {
+        _downloading = false;
+        _error = '下载失败，换个线路再试';
       });
       return;
     }
-    _downloadId = id;
-    _pollTimer?.cancel();
-    _pollTimer = Timer.periodic(
-      const Duration(milliseconds: 700),
-      (_) => _poll(id),
-    );
+    setState(() => _status = status);
   }
 
   Future<void> _poll(int id) async {
@@ -189,13 +279,41 @@ class _UpdateDialogState extends State<UpdateDialog> {
     if (!ok) {
       setState(() => _error = '没能唤起安装：可能没给安装权限，也可能安装包路径异常。'
           '已尝试打开授权页，允许后回来再点一次');
+      return;
     }
+    // 已唤起安装器：清掉安装包，避免长期占用存储。
+    // 注意：安装是异步的，这里删的是我们复制给安装器的临时文件，
+    // 系统安装流程已拿到授权句柄，不影响安装。
+    final path = _localPath;
+    _progressSub?.cancel();
+    if (path.isNotEmpty) {
+      await NativeBridge.deleteApk(path);
+      appLog.info('Update', '已清理安装包', path);
+    }
+    if (!mounted) return;
+    setState(() {
+      _downloaded = false;
+      _localPath = '';
+    });
+    _showMessage('安装已开始，安装包已清理');
+  }
+
+  void _showMessage(String text) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
   }
 
   Future<void> _cancel() async {
-    final id = _downloadId;
     _pollTimer?.cancel();
-    if (id != null) await NativeBridge.cancelDownload(id);
+    await _progressSub?.cancel();
+    _progressSub = null;
+    final multiId = _multiDownloadId;
+    final id = _downloadId;
+    if (multiId != null) {
+      await NativeBridge.cancelMultiDownload(multiId);
+    } else if (id != null) {
+      await NativeBridge.cancelDownload(id);
+    }
     if (!mounted) return;
     setState(() {
       _downloading = false;

@@ -218,6 +218,38 @@ class _SettingsPageState extends State<SettingsPage> {
                       setState(() {});
                     },
                   ),
+                  const SizedBox(height: 16),
+                  const Text('导航栏', style: TextStyle(fontSize: 13)),
+                  const SizedBox(height: 10),
+                  SegmentedButton<String>(
+                    segments: const [
+                      ButtonSegment(
+                        value: 'glass',
+                        label: Text('悬浮玻璃'),
+                        icon: Icon(Icons.blur_on, size: 16),
+                      ),
+                      ButtonSegment(
+                        value: 'standard',
+                        label: Text('经典'),
+                        icon: Icon(Icons.view_agenda_outlined, size: 16),
+                      ),
+                    ],
+                    selected: {navBarStyleNotifier.value},
+                    onSelectionChanged: (value) => _save(() {
+                      appPrefs.navBarStyle = value.first;
+                      navBarStyleNotifier.value = value.first;
+                    }),
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    appPrefs.navBarStyle == 'glass'
+                        ? '悬浮液态玻璃，随主题明暗自动适配'
+                        : '系统默认的 Material 底部栏',
+                    style: TextStyle(
+                      fontSize: 11,
+                      color: scheme.onSurfaceVariant,
+                    ),
+                  ),
                 ],
               ),
             ),
@@ -227,10 +259,49 @@ class _SettingsPageState extends State<SettingsPage> {
           Card(
             child: Column(
               children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 14, 16, 4),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text('下载源', style: TextStyle(fontSize: 13)),
+                      const SizedBox(height: 8),
+                      SegmentedButton<String>(
+                        segments: const [
+                          ButtonSegment(
+                            value: 'github',
+                            label: Text('GitHub'),
+                            icon: Icon(Icons.cloud_download_outlined, size: 16),
+                          ),
+                          ButtonSegment(
+                            value: 'cnb',
+                            label: Text('CNB'),
+                            icon: Icon(Icons.rocket_launch_outlined, size: 16),
+                          ),
+                        ],
+                        selected: {appPrefs.downloadSource},
+                        onSelectionChanged: (v) => _save(() {
+                          appPrefs.downloadSource = v.first;
+                        }),
+                      ),
+                      const SizedBox(height: 6),
+                      Text(
+                        appPrefs.downloadSource == 'cnb'
+                            ? 'CNB 国内直连，速度更快，无需加速'
+                            : 'GitHub 可使用加速线路（仅 https）',
+                        style: TextStyle(
+                          fontSize: 11,
+                          color: scheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const Divider(height: 1),
                 SwitchListTile(
                   secondary: const Icon(Icons.system_update_alt),
                   title: const Text('启动时检查更新'),
-                  subtitle: const Text('打开 App 时静默查一次 GitHub 最新版本'),
+                  subtitle: Text('打开 App 时静默查一次 ${appPrefs.downloadSource == 'cnb' ? 'CNB' : 'GitHub'} 最新版本'),
                   value: appPrefs.autoCheckUpdate,
                   onChanged: (value) =>
                       _save(() => appPrefs.autoCheckUpdate = value),
@@ -243,37 +314,40 @@ class _SettingsPageState extends State<SettingsPage> {
                   trailing: const Icon(Icons.chevron_right),
                   onTap: () => checkForUpdate(context, manual: true),
                 ),
-                const Divider(height: 1),
-                ListTile(
-                  leading: const Icon(Icons.route_outlined),
-                  title: const Text('下载线路'),
-                  subtitle: Text(_proxyLabel),
-                  trailing: const Icon(Icons.chevron_right),
-                  onTap: _pickProxy,
-                ),
-                const Divider(height: 1),
-                SwitchListTile(
-                  secondary: const Icon(Icons.vpn_lock_outlined),
-                  title: const Text('检查更新也走加速'),
-                  subtitle: const Text('直连 api.github.com 超时时自动换中转'),
-                  value: appPrefs.proxyForApi,
-                  onChanged: (value) =>
-                      _save(() => appPrefs.proxyForApi = value),
-                ),
-                const Divider(height: 1),
-                ListTile(
-                  leading: const Icon(Icons.speed),
-                  title: const Text('线路测速'),
-                  subtitle: const Text('按实际下载速度排序，自动选最快的一条'),
-                  trailing: _probing
-                      ? const SizedBox(
-                          width: 18,
-                          height: 18,
-                          child: CircularProgressIndicator(strokeWidth: 2),
-                        )
-                      : const Icon(Icons.play_arrow),
-                  onTap: _probing ? null : _probe,
-                ),
+                // 以下加速相关项仅 GitHub 源有意义，CNB 直连无需加速。
+                if (appPrefs.downloadSource == 'github') ...[
+                  const Divider(height: 1),
+                  ListTile(
+                    leading: const Icon(Icons.route_outlined),
+                    title: const Text('下载线路'),
+                    subtitle: Text(_proxyLabel),
+                    trailing: const Icon(Icons.chevron_right),
+                    onTap: _pickProxy,
+                  ),
+                  const Divider(height: 1),
+                  SwitchListTile(
+                    secondary: const Icon(Icons.vpn_lock_outlined),
+                    title: const Text('检查更新也走加速'),
+                    subtitle: const Text('直连 api.github.com 超时时自动换中转'),
+                    value: appPrefs.proxyForApi,
+                    onChanged: (value) =>
+                        _save(() => appPrefs.proxyForApi = value),
+                  ),
+                  const Divider(height: 1),
+                  ListTile(
+                    leading: const Icon(Icons.speed),
+                    title: const Text('线路测速'),
+                    subtitle: const Text('按实际下载速度排序，自动选最快的一条'),
+                    trailing: _probing
+                        ? const SizedBox(
+                            width: 18,
+                            height: 18,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Icon(Icons.play_arrow),
+                    onTap: _probing ? null : _probe,
+                  ),
+                ],
                 if (_probes.isNotEmpty)
                   Padding(
                     padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),

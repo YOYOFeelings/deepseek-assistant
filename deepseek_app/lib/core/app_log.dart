@@ -9,6 +9,9 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
+/// 日志分类：普通运行日志与网络请求日志分开记录、分开展示。
+enum LogCategory { normal, request }
+
 /// 一条日志。
 class LogEntry {
   final DateTime time;
@@ -61,18 +64,22 @@ class LogEntry {
 /// 目的很具体：接口返回空、返回非 JSON、被风控拦截这类问题时，
 /// 用户能直接把日志发出来，不用连电脑抓 logcat。
 ///
-/// 设计上刻意保持简单：内存环形缓冲 + 节流落盘，最多 300 条，
-/// 单条消息截断，避免把 token 之类的大段内容写进去。
+/// 内存环形缓冲 + 节流落盘，最多 3000 条。网络请求单独成一类，
+/// 和普通日志分文件存储、分开关展示，排查时不会互相淹没。
 class AppLog {
   AppLog._();
 
   static final AppLog instance = AppLog._();
 
-  static const int _maxEntries = 300;
+  /// 环形缓冲上限。用户要求从 300 提到 3000。
+  static const int _maxEntries = 3000;
   static const String _storageKey = 'app_log_v1';
+  static const String _requestStorageKey = 'app_request_log_v1';
 
   final List<LogEntry> _entries = [];
+  final List<LogEntry> _requestEntries = [];
   final ValueNotifier<int> revision = ValueNotifier<int>(0);
+  final ValueNotifier<int> requestRevision = ValueNotifier<int>(0);
   final FlutterSecureStorage _storage = const FlutterSecureStorage(
     aOptions: AndroidOptions(encryptedSharedPreferences: true),
   );
@@ -81,23 +88,34 @@ class AppLog {
   bool _loaded = false;
 
   List<LogEntry> get entries => List<LogEntry>.unmodifiable(_entries);
+  List<LogEntry> get requestEntries =>
+      List<LogEntry>.unmodifiable(_requestEntries);
 
   int get errorCount => _entries.where((e) => e.level == 'ERROR').length;
 
   Future<void> load() async {
     if (_loaded) return;
     _loaded = true;
+    await _loadInto(_entries, _storageKey, revision);
+    await _loadInto(_requestEntries, _requestStorageKey, requestRevision);
+  }
+
+  Future<void> _loadInto(
+    List<LogEntry> target,
+    String key,
+    ValueNotifier<int> notifier,
+  ) async {
     try {
-      final raw = await _storage.read(key: _storageKey);
+      final raw = await _storage.read(key: key);
       if (raw == null || raw.isEmpty) return;
       final decoded = jsonDecode(raw);
       if (decoded is! List) return;
-      _entries
+      target
         ..clear()
         ..addAll(decoded
             .whereType<Map>()
             .map((m) => LogEntry.fromJson(Map<String, dynamic>.from(m))));
-      revision.value++;
+      notifier.value++;
     } catch (_) {
       // 日志自身出错不再写日志，避免递归。
     }
@@ -112,20 +130,39 @@ class AppLog {
   void error(String tag, Object message, [Object? detail]) =>
       add('ERROR', tag, message, detail);
 
-  void add(String level, String tag, Object message, [Object? detail]) {
+  /// 网络请求日志：单独成一类、单独存储。
+  void request(String level, String tag, Object message, [Object? detail]) =>
+      _add(level, tag, message, detail, LogCategory.request);
+
+  void add(String level, String tag, Object message, [Object? detail]) =>
+      _add(level, tag, message, detail, LogCategory.normal);
+
+  void _add(
+    String level,
+    String tag,
+    Object message,
+    Object? detail,
+    LogCategory category,
+  ) {
     final text = _stringify(message);
     final extra = detail == null ? null : _stringify(detail);
-    _entries.add(LogEntry(
+    final target =
+        category == LogCategory.request ? _requestEntries : _entries;
+    target.add(LogEntry(
       time: DateTime.now(),
       level: level,
       tag: tag,
       message: _clip(text, 1200),
       detail: extra == null ? null : _clip(extra, 3000),
     ));
-    while (_entries.length > _maxEntries) {
-      _entries.removeAt(0);
+    while (target.length > _maxEntries) {
+      target.removeAt(0);
     }
-    revision.value++;
+    if (category == LogCategory.request) {
+      requestRevision.value++;
+    } else {
+      revision.value++;
+    }
     _scheduleFlush();
     if (kDebugMode) {
       debugPrint('[$level] $tag $text');
@@ -146,17 +183,34 @@ class AppLog {
   }
 
   Future<void> flush() async {
+    await _flushInto(_entries, _storageKey);
+    await _flushInto(_requestEntries, _requestStorageKey);
+  }
+
+  Future<void> _flushInto(List<LogEntry> source, String key) async {
     try {
       final payload = jsonEncode(
-        _entries.map((e) => e.toJson()).toList(growable: false),
+        source.map((e) => e.toJson()).toList(growable: false),
       );
-      await _storage.write(key: _storageKey, value: payload);
+      await _storage.write(key: key, value: payload);
     } catch (_) {
       // 存不下就算了，内存里的还在。
     }
   }
 
   Future<void> clear() async {
+    _entries.clear();
+    _requestEntries.clear();
+    revision.value++;
+    requestRevision.value++;
+    try {
+      await _storage.delete(key: _storageKey);
+      await _storage.delete(key: _requestStorageKey);
+    } catch (_) {}
+  }
+
+  /// 只清空普通日志（请求日志保留）。
+  Future<void> clearNormal() async {
     _entries.clear();
     revision.value++;
     try {
@@ -165,9 +219,14 @@ class AppLog {
   }
 
   /// 导出为可直接粘贴的纯文本。
-  String export() {
-    if (_entries.isEmpty) return '暂无日志';
-    return _entries.map((e) => e.toLine()).join('\n');
+  String export() => _exportList(_entries);
+
+  /// 导出请求日志。
+  String exportRequests() => _exportList(_requestEntries);
+
+  String _exportList(List<LogEntry> source) {
+    if (source.isEmpty) return '暂无日志';
+    return source.map((e) => e.toLine()).join('\n');
   }
 
   /// 安装全局兜底：Flutter 框架异常与未捕获的异步异常都进日志，

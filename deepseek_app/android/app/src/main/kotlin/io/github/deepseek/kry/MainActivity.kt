@@ -32,8 +32,14 @@ import java.io.File
  */
 class MainActivity : FlutterActivity() {
 
+    /** 5 线程分片下载器，懒初始化（需要 MethodChannel 才能推进度）。 */
+    private var multiDownloader: MultiThreadDownloader? = null
+
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+
+        val nativeChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, NATIVE_CHANNEL)
+        multiDownloader = MultiThreadDownloader(applicationContext, nativeChannel)
 
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, SESSION_CHANNEL)
             .setMethodCallHandler { call, result ->
@@ -60,10 +66,39 @@ class MainActivity : FlutterActivity() {
                 }
             }
 
-        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, NATIVE_CHANNEL)
-            .setMethodCallHandler { call, result ->
+        nativeChannel.setMethodCallHandler { call, result ->
                 try {
                     when (call.method) {
+                        // ---- 5 线程分片下载 ----
+                        "startMultiDownload" -> {
+                            val url = call.argument<String>("url").orEmpty()
+                            val path = call.argument<String>("path").orEmpty()
+                            val size = (call.argument<Number>("size"))?.toLong() ?: 0L
+                            if (url.isEmpty() || path.isEmpty()) {
+                                result.error("bad_args", "下载地址或路径为空", null)
+                                return@setMethodCallHandler
+                            }
+                            val id = multiDownloader!!.start(url, path, size)
+                            result.success(id)
+                        }
+
+                        "checkExistingApk" -> {
+                            val path = call.argument<String>("path").orEmpty()
+                            val size = (call.argument<Number>("size"))?.toLong() ?: 0L
+                            result.success(multiDownloader!!.checkExisting(path, size))
+                        }
+
+                        "cancelMultiDownload" -> {
+                            val id = call.argument<String>("id").orEmpty()
+                            multiDownloader!!.cancel(id)
+                            result.success(true)
+                        }
+
+                        "deleteApk" -> {
+                            val path = call.argument<String>("path").orEmpty()
+                            result.success(multiDownloader!!.delete(path))
+                        }
+
                         "download" -> {
                             val url = call.argument<String>("url").orEmpty()
                             val fileName = call.argument<String>("fileName").orEmpty()

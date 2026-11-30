@@ -14,6 +14,7 @@ import '../pages/overview_page.dart';
 import '../pages/profile_page.dart';
 import '../pages/recharge_page.dart';
 import '../pages/recharge_records_page.dart';
+import 'glass_nav_bar.dart';
 import 'update_dialog.dart';
 
 /// 主页壳，承载底部导航与各功能页。
@@ -75,45 +76,61 @@ class _HomeShellState extends State<HomeShell> {
     );
   }
 
+  static const List<NavigationDestination> _destinations = [
+    NavigationDestination(
+      icon: Icon(Icons.space_dashboard_outlined),
+      selectedIcon: Icon(Icons.space_dashboard),
+      label: '概览',
+    ),
+    NavigationDestination(
+      icon: Icon(Icons.payments_outlined),
+      selectedIcon: Icon(Icons.payments),
+      label: '充值',
+    ),
+    NavigationDestination(
+      icon: Icon(Icons.key_outlined),
+      selectedIcon: Icon(Icons.key),
+      label: 'API Key',
+    ),
+    NavigationDestination(
+      icon: Icon(Icons.receipt_long_outlined),
+      selectedIcon: Icon(Icons.receipt_long),
+      label: '充值记录',
+    ),
+    NavigationDestination(
+      icon: Icon(Icons.person_outline),
+      selectedIcon: Icon(Icons.person),
+      label: '我的',
+    ),
+  ];
+
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      body: PageView(
-        controller: _pageController,
-        physics: const NeverScrollableScrollPhysics(),
-        children: _pages,
-      ),
-      bottomNavigationBar: NavigationBar(
-        selectedIndex: _currentIndex,
-        onDestinationSelected: _selectPage,
-        destinations: const [
-          NavigationDestination(
-            icon: Icon(Icons.space_dashboard_outlined),
-            selectedIcon: Icon(Icons.space_dashboard),
-            label: '概览',
+    return ValueListenableBuilder<String>(
+      valueListenable: navBarStyleNotifier,
+      builder: (context, style, _) {
+        final glass = style == 'glass';
+        return Scaffold(
+          // 悬浮样式下让页面延伸到栏后面，玻璃才能透出下层内容。
+          extendBody: glass,
+          body: PageView(
+            controller: _pageController,
+            physics: const NeverScrollableScrollPhysics(),
+            children: _pages,
           ),
-          NavigationDestination(
-            icon: Icon(Icons.payments_outlined),
-            selectedIcon: Icon(Icons.payments),
-            label: '充值',
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.key_outlined),
-            selectedIcon: Icon(Icons.key),
-            label: 'API Key',
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.receipt_long_outlined),
-            selectedIcon: Icon(Icons.receipt_long),
-            label: '充值记录',
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.person_outline),
-            selectedIcon: Icon(Icons.person),
-            label: '我的',
-          ),
-        ],
-      ),
+          bottomNavigationBar: glass
+              ? GlassNavBar(
+                  selectedIndex: _currentIndex,
+                  onDestinationSelected: _selectPage,
+                  destinations: _destinations,
+                )
+              : NavigationBar(
+                  selectedIndex: _currentIndex,
+                  onDestinationSelected: _selectPage,
+                  destinations: _destinations,
+                ),
+        );
+      },
     );
   }
 }

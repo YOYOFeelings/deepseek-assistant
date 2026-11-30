@@ -95,7 +95,7 @@ void main() {
       expect(caught, isNotNull);
       expect(caught!.code, ApiCodes.badResponse);
       expect(
-        appLog.entries.any((e) =>
+        [...appLog.entries, ...appLog.requestEntries].any((e) =>
             e.message.contains('返回 HTML 而不是 JSON') ||
             (e.detail ?? '').contains('WAF challenge')),
         isTrue,
@@ -122,7 +122,7 @@ void main() {
       expect(caught?.code, ApiCodes.badResponse,
           reason: 'PR #2 moved HTML detection ahead of the 429 status branch');
       expect(
-        appLog.entries.any((e) => (e.detail ?? '').contains('rate limited')),
+        [...appLog.entries, ...appLog.requestEntries].any((e) => (e.detail ?? '').contains('rate limited')),
         isTrue,
         reason: 'snippet must be logged even for non-2xx + HTML',
       );
@@ -138,12 +138,12 @@ void main() {
 
       await expectLater(api.fetchBalance(), throwsA(isA<ApiException>()));
       expect(
-        appLog.entries.any(
+        [...appLog.entries, ...appLog.requestEntries].any(
             (e) => e.message.contains('返回 HTML 而不是 JSON')),
         isTrue,
       );
       expect(
-        appLog.entries.any((e) => (e.detail ?? '').contains('WAF 200 challenge')),
+        [...appLog.entries, ...appLog.requestEntries].any((e) => (e.detail ?? '').contains('WAF 200 challenge')),
         isTrue,
       );
     });

@@ -349,16 +349,16 @@ class DeepSeekApi {
       response =
           await _execute(uri, method, body).timeout(ApiConfig.requestTimeout);
     } on http.ClientException catch (e) {
-      appLog.error('API', '$method $path 连接失败', e.message);
+      appLog.request('ERROR', 'API', '$method $path 连接失败', e.message);
       throw ApiException(ApiCodes.noConnection, '无法连接 DeepSeek：${e.message}');
     } catch (e) {
-      appLog.error('API', '$method $path 请求异常', e);
+      appLog.request('ERROR', 'API', '$method $path 请求异常', e);
       throw _timeoutOrNetworkError(e);
     }
 
     final elapsed = stopwatch.elapsedMilliseconds;
     final status = response.statusCode;
-    appLog.info('API', '$method $path → $status (${elapsed}ms)');
+    appLog.request('INFO', 'API', '$method $path → $status (${elapsed}ms)');
 
     final text = utf8.decode(response.bodyBytes, allowMalformed: true);
     final head = text.trimLeft();
@@ -369,7 +369,7 @@ class DeepSeekApi {
       final snippet = text
           .substring(0, math.min(180, text.length))
           .replaceAll(RegExp(r'\s+'), ' ');
-      appLog.error('API', '$method $path 返回 HTML 而不是 JSON',
+      appLog.request('ERROR', 'API', '$method $path 返回 HTML 而不是 JSON',
           'HTTP $status $snippet');
       throw const ApiException(
         ApiCodes.badResponse,
@@ -378,7 +378,7 @@ class DeepSeekApi {
     }
     // 空响应：网关 502 常见，直接说清楚，别让 JSON 解析抛原始异常。
     if (response.bodyBytes.isEmpty || head.isEmpty) {
-      appLog.warn('API', '$method $path 返回空响应（HTTP $status）');
+      appLog.request('WARN', 'API', '$method $path 返回空响应（HTTP $status）');
       throw const ApiException(ApiCodes.badResponse, '服务器返回了空内容，请稍后重试');
     }
 
@@ -420,7 +420,7 @@ class DeepSeekApi {
     if (_authExpiredToken == tokenAtRequest) return;
     _authExpiredToken = tokenAtRequest;
     _token = null;
-    appLog.warn('API', '凭证失效（HTTP 401），退回登录页');
+    appLog.request('WARN', 'API', '凭证失效（HTTP 401），退回登录页');
     onAuthExpired?.call(tokenAtRequest);
   }
 
@@ -442,7 +442,7 @@ class DeepSeekApi {
         _handleAuthExpired(tokenAtRequest);
         throw const ApiException(ApiCodes.invalidToken, '登录凭证无效或已过期，请重新登录');
       }
-      appLog.warn('API', '账号接口拒绝了当前凭证（HTTP 401）');
+      appLog.request('WARN', 'API', '账号接口拒绝了当前凭证（HTTP 401）');
       throw const ApiException(ApiCodes.invalidToken, '账号接口不认当前凭证，请重新登录后再试');
     }
     if (status == HttpStatus.tooManyRequests) {
@@ -462,7 +462,7 @@ class DeepSeekApi {
       final snippet = text
           .substring(0, math.min(200, text.length))
           .replaceAll(RegExp(r'\s+'), ' ');
-      appLog.error('API', '上游返回非 JSON：$path', '${e.runtimeType}: $snippet');
+      appLog.request('ERROR', 'API', '上游返回非 JSON：$path', '${e.runtimeType}: $snippet');
       throw const ApiException(ApiCodes.badResponse, '上游返回非 JSON，请稍后重试');
     }
   }
@@ -1212,11 +1212,48 @@ class DeepSeekApi {
       body: {'order_info': orderInfo, 'terminal_type': terminal},
     );
     final map = data is Map ? data : <String, dynamic>{};
+    // 支付链接官方可能放在不同字段，逐个兜底，避免空链接生成一张废二维码。
+    final orderId = '${map['payment_order_id'] ?? map['order_id'] ?? ''}';
+    final payUrl = [
+      map['url'],
+      map['pay_url'],
+      map['qrcode'],
+      map['qr_code'],
+      map['checkout_url'],
+    ].map((v) => v == null ? '' : '$v').firstWhere((v) => v.isNotEmpty, orElse: () => '');
     return PaymentOrder(
-      orderId: '${map['payment_order_id'] ?? ''}',
-      payUrl: '${map['url'] ?? ''}',
+      orderId: orderId,
+      payUrl: payUrl,
       amount: '${map['amount'] ?? amount}',
       method: method,
     );
+  }
+
+  /// 查询订单支付状态。
+  ///
+  /// capture 接口返回体里状态字段可能叫 status / payment_order_status /
+  /// state，值大小写不一，这里统一归一成 SUCCESS / PENDING / FAILED / ''。
+  /// 接口不通或字段缺失时返回空串，由调用方决定是否继续轮询，不抛异常打断 UI。
+  Future<String> queryPaymentStatus(String orderId) async {
+    if (orderId.isEmpty) return '';
+    try {
+      final data = await _send(ApiConfig.paymentCapture(orderId));
+      final map = data is Map ? data : <String, dynamic>{};
+      final raw = map['payment_order_status'] ?? map['status'] ?? map['state'] ?? '';
+      final status = '$raw'.toUpperCase();
+      // 网关有时把订单包一层，再找一次。
+      final nested = map['payment_order'] ?? map['order'];
+      if (status.isEmpty && nested is Map) {
+        final inner = nested['payment_order_status'] ?? nested['status'] ?? '';
+        return '$inner'.toUpperCase();
+      }
+      return status;
+    } on ApiException catch (e) {
+      appLog.warn('Pay', '查询支付状态失败：$orderId', e.message);
+      return '';
+    } catch (e) {
+      appLog.warn('Pay', '查询支付状态异常：$orderId', e);
+      return '';
+    }
   }
 }

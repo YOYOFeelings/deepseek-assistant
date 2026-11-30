@@ -12,10 +12,9 @@ import '../core/service_locator.dart';
 import '../models/models.dart';
 import '../widgets/account_sheet.dart';
 import '../widgets/skeleton.dart';
-import '../widgets/update_dialog.dart';
 import 'about_page.dart';
+import 'announcements_page.dart';
 import 'legal_page.dart';
-import 'logs_page.dart';
 import 'settings_page.dart';
 
 /// 我的页：账号信息、账号安全、协议、设置与退出登录。
@@ -156,9 +155,17 @@ class _ProfilePageState extends State<ProfilePage> {
             Card(
               child: Column(children: [
                 ListTile(
+                  leading: const Icon(Icons.campaign_outlined),
+                  title: const Text('公告'),
+                  subtitle: const Text('版本更新、活动与安全提示'),
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap: () => _push(const AnnouncementsPage()),
+                ),
+                const Divider(height: 1),
+                ListTile(
                   leading: const Icon(Icons.policy_outlined),
                   title: const Text('服务协议与隐私政策'),
-                  subtitle: const Text('官方原文内置，点击直接看'),
+                  subtitle: const Text('实时获取官方原文，本地缓存兜底'),
                   trailing: const Icon(Icons.chevron_right),
                   onTap: () => _push(const LegalPage()),
                 ),
@@ -172,31 +179,11 @@ class _ProfilePageState extends State<ProfilePage> {
                 ),
                 const Divider(height: 1),
                 ListTile(
-                  leading: const Icon(Icons.article_outlined),
-                  title: const Text('运行日志'),
-                  subtitle: Text('${appLog.entries.length} 条 · 排查异常用'),
-                  trailing: const Icon(Icons.chevron_right),
-                  onTap: () => _push(const LogsPage()),
-                ),
-              ]),
-            ),
-            const SizedBox(height: AppStyles.itemGap),
-            Card(
-              child: Column(children: [
-                ListTile(
                   leading: const Icon(Icons.settings_outlined),
                   title: const Text('设置'),
-                  subtitle: const Text('主题 · 下载线路 · 测速 · 自动更新'),
+                  subtitle: const Text('主题 · 导航栏 · 下载线路 · 更新 · 日志'),
                   trailing: const Icon(Icons.chevron_right),
                   onTap: () => _push(const SettingsPage()),
-                ),
-                const Divider(height: 1),
-                ListTile(
-                  leading: const Icon(Icons.system_update_alt),
-                  title: const Text('检查更新'),
-                  subtitle: const Text('从 GitHub Releases 获取最新版本'),
-                  trailing: const Icon(Icons.chevron_right),
-                  onTap: () => checkForUpdate(context, manual: true),
                 ),
               ]),
             ),

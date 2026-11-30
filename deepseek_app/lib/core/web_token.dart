@@ -131,28 +131,41 @@ class WebToken {
   } catch(e){}
 
   function scan(){
-    var keys = ['userToken', 'deepseek_session'];
+    var keys = ['userToken','user_token','deepseek_session','deepseek-session',
+                'dprt-token','dprt_token','token','access_token','accesstoken'];
     var stores = [];
     try { stores.push(window.localStorage); } catch(e){}
     try { stores.push(window.sessionStorage); } catch(e){}
     for (var s = 0; s < stores.length; s++) {
-      for (var i = 0; i < keys.length; i++) {
+      // 先按已知键名找；再兜底遍历所有键，凡名字带 token/session 的都试。
+      var all = [];
+      try { for (var i=0;i<stores[s].length;i++) all.push(stores[s].key(i)); } catch(e){}
+      var candidates = keys.concat(all.filter(function(k){
+        var l = String(k).toLowerCase();
+        return l.indexOf('token') >= 0 || l.indexOf('session') >= 0;
+      }));
+      for (var i = 0; i < candidates.length; i++) {
         var raw = null;
-        try { raw = stores[s].getItem(keys[i]); } catch(e){ continue; }
+        try { raw = stores[s].getItem(candidates[i]); } catch(e){ continue; }
         if (!raw) continue;
         var v = raw;
         try {
           var o = JSON.parse(raw);
-          if (o && typeof o === 'object') v = o.value || o.token || '';
+          if (o && typeof o === 'object') v = o.value || o.token || o.access_token || '';
           else if (typeof o === 'string') v = o;
         } catch(e){}
         if (ok(v)) { post(v); return; }
       }
     }
+    // Cookie：逐个解析，凡名字像凭证且值像长串的都要，不再只认 userToken。
     try {
-      var m = document.cookie.match(/(?:^|;\s*)userToken=([^;]+)/);
-      if (m) {
-        var c = decodeURIComponent(m[1]);
+      var parts = document.cookie ? document.cookie.split(';') : [];
+      for (var i=0;i<parts.length;i++) {
+        var seg = parts[i].trim(); var eq = seg.indexOf('=');
+        if (eq < 0) continue;
+        var name = seg.slice(0, eq).trim().toLowerCase().replace(/[_-]/g,'');
+        if (name.indexOf('token') < 0 && name.indexOf('session') < 0) continue;
+        var c = decodeURIComponent(seg.slice(eq+1));
         if (ok(c)) { post(c); return; }
       }
     } catch(e){}
@@ -187,23 +200,34 @@ class WebToken {
     } catch(e){}
     return v;
   }
-  var keys = ['userToken', 'deepseek_session'];
+  var keys = ['userToken','user_token','deepseek_session','deepseek-session',
+              'dprt-token','dprt_token','token','access_token','accesstoken'];
   var stores = [];
   try { stores.push(window.localStorage); } catch(e){}
   try { stores.push(window.sessionStorage); } catch(e){}
   for (var s = 0; s < stores.length; s++) {
-    for (var i = 0; i < keys.length; i++) {
+    var all = [];
+    try { for (var j=0;j<stores[s].length;j++) all.push(stores[s].key(j)); } catch(e){}
+    var candidates = keys.concat(all.filter(function(k){
+      var l = String(k).toLowerCase();
+      return l.indexOf('token') >= 0 || l.indexOf('session') >= 0;
+    }));
+    for (var i = 0; i < candidates.length; i++) {
       var raw = null;
-      try { raw = stores[s].getItem(keys[i]); } catch(e){ continue; }
+      try { raw = stores[s].getItem(candidates[i]); } catch(e){ continue; }
       if (!raw) continue;
       var v = un(raw);
       if (ok(v)) return v;
     }
   }
   try {
-    var m = document.cookie.match(/(?:^|;\s*)userToken=([^;]+)/);
-    if (m) {
-      var c = decodeURIComponent(m[1]);
+    var parts = document.cookie ? document.cookie.split(';') : [];
+    for (var i=0;i<parts.length;i++) {
+      var seg = parts[i].trim(); var eq = seg.indexOf('=');
+      if (eq < 0) continue;
+      var name = seg.slice(0, eq).trim().toLowerCase().replace(/[_-]/g,'');
+      if (name.indexOf('token') < 0 && name.indexOf('session') < 0) continue;
+      var c = decodeURIComponent(seg.slice(eq+1));
       if (ok(c)) return c;
     }
   } catch(e){}
@@ -213,22 +237,46 @@ class WebToken {
     return _runString(controller, script);
   }
 
+  /// 登录态可能落在的 Cookie 名。官方改版换过名字，全部兼容。
+  ///
+  /// 顺序有讲究：先认老牌的 usertoken / deepseek_session，再认新版可能的
+  /// 会话 Cookie。凡是像凭证的长串都交给 [parseStored] 判定。
+  static const Set<String> _tokenCookieNames = {
+    'usertoken',
+    'user_token',
+    'deepseek_session',
+    'deepseek-session',
+    'dprt-token',
+    'dprt_token',
+    'session',
+    'sessionid',
+    'access_token',
+    'accesstoken',
+  };
+
   /// 从 WebView 的 Cookie 库里读。
   ///
   /// WebView 的 CookieManager 能读到 HttpOnly 的 Cookie，而 `document.cookie`
   /// 读不到。微信回调这类「只在响应头里下发登录态」的入口全靠这一步。
+  ///
+  /// 官网登录态可能写在 platform / chat / www 任一主机，甚至只挂在根域
+  /// `.deepseek.com` 上——所以逐个域都查一遍，别只盯一个。
   static Future<String?> readFromCookies() async {
     const hosts = [
       'https://platform.deepseek.com',
-      'https://chat.deepseek.com'
+      'https://chat.deepseek.com',
+      'https://www.deepseek.com',
+      'https://deepseek.com',
     ];
     for (final host in hosts) {
       try {
         final cookies =
             await WebViewCookieManager().getCookies(domain: Uri.parse(host));
         for (final cookie in cookies) {
-          final name = cookie.name.toLowerCase();
-          if (name != 'usertoken' && name != 'deepseek_session') continue;
+          final name = cookie.name.toLowerCase().replaceAll(RegExp(r'[_\-]'), '');
+          if (!_tokenCookieNames.any((n) => n.replaceAll(RegExp(r'[_\-]'), '') == name)) {
+            continue;
+          }
           final value = parseStored(cookie.value);
           if (value != null) return value;
         }

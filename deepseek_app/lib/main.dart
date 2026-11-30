@@ -9,6 +9,8 @@ import 'package:flutter_localizations/flutter_localizations.dart';
 import 'core/app_colors.dart';
 import 'core/app_log.dart';
 import 'core/app_prefs.dart';
+import 'core/certificate_guard.dart';
+import 'core/native_bridge.dart';
 import 'core/provenance.dart';
 import 'core/service_locator.dart';
 import 'core/web_session.dart';
@@ -18,6 +20,9 @@ import 'widgets/home_shell.dart';
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
 
+  // 装证书守卫：拒绝抓包用的自签名/私有 CA，防止令牌与请求被中间人截获。
+  CertificateGuard.install();
+
   // 先装日志与全局异常兜底，后面任何一步出错都能留下记录，
   // 不会出现「点一下就闪退、什么都没有」的情况。
   AppLog.installGlobalHandlers();
@@ -26,6 +31,9 @@ void main() async {
 
   appLog.info('Boot', 'Deepseek KRY ${Provenance.appVersion} 启动');
   debugPrint(Provenance.bootBanner);
+
+  // 注册原生 5 线程下载的进度回调（原生→Dart 单向推送）。
+  NativeBridge.installProgressListener();
 
   await deepSeekApi.restore();
   await dataCache.init();

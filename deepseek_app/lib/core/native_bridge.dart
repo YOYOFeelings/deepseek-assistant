@@ -3,6 +3,8 @@
 // 本文件是 Deepseek KRY 的一部分，以 AGPL-3.0 授权；修改后分发必须同样开源。
 // 移除本声明或以闭源方式二次发布，均违反许可证条款。
 
+import 'dart:async';
+
 import 'package:flutter/services.dart';
 
 import 'app_log.dart';
@@ -48,6 +50,32 @@ class NativeBridge {
 
   static const MethodChannel channel =
       MethodChannel('io.github.deepseek.kry/native');
+
+  /// 5 线程分片下载的进度流。原生侧主动 invokeMethod("downloadProgress")，
+  /// 这里转成流，更新弹窗订阅即可，不必再定时轮询。
+  static final StreamController<DownloadStatus> _progressController =
+      StreamController<DownloadStatus>.broadcast();
+
+  static Stream<DownloadStatus> get downloadProgress =>
+      _progressController.stream;
+
+  /// 在 App 启动时调用一次，注册原生→Dart 的进度回调。
+  static void installProgressListener() {
+    channel.setMethodCallHandler((call) async {
+      if (call.method == 'downloadProgress') {
+        final map = call.arguments as Map<dynamic, dynamic>?;
+        if (map == null) return;
+        _progressController.add(DownloadStatus(
+          state: '${map['state'] ?? 'running'}',
+          downloadedBytes: (map['downloaded'] as num?)?.toInt() ?? 0,
+          totalBytes: (map['total'] as num?)?.toInt() ?? 0,
+          localPath: '${map['path'] ?? ''}',
+          reason: '${map['id'] ?? ''}', // 复用 reason 字段带任务 id
+          progressPercent: (map['percent'] as num?)?.toInt() ?? 0,
+        ));
+      }
+    });
+  }
 
   static Future<int?> startDownload({
     required String url,
@@ -122,6 +150,66 @@ class NativeBridge {
       await channel.invokeMethod<void>('openInstallPermissionSettings');
     } catch (e) {
       appLog.warn('Download', '打开安装权限设置失败', e);
+    }
+  }
+
+  /// 检查本地是否已有可用的安装包（大小匹配即认为可复用，避免重复下载）。
+  static Future<({bool exists, bool usable, int size, String path})>
+      checkExistingApk(
+    String path, {
+    int expectedSize = 0,
+  }) async {
+    try {
+      final map = await channel.invokeMapMethod<String, dynamic>(
+        'checkExistingApk',
+        {'path': path, 'size': expectedSize},
+      );
+      return (
+        exists: map?['exists'] == true,
+        usable: map?['usable'] == true,
+        size: (map?['size'] as num?)?.toInt() ?? 0,
+        path: '${map?['path'] ?? ''}',
+      );
+    } catch (_) {
+      return (exists: false, usable: false, size: 0, path: '');
+    }
+  }
+
+  /// 启动 5 线程分片下载（支持断点续传），返回任务 id。
+  static Future<String?> startMultiDownload({
+    required String url,
+    required String path,
+    int size = 0,
+  }) async {
+    try {
+      final id = await channel.invokeMethod<String>('startMultiDownload', {
+        'url': url,
+        'path': path,
+        'size': size,
+      });
+      appLog.info('Download', '已提交 5 线程下载任务 $id', url);
+      return id;
+    } catch (e, s) {
+      appLog.error('Download', '5 线程下载启动失败', '$e\n$s');
+      return null;
+    }
+  }
+
+  static Future<void> cancelMultiDownload(String id) async {
+    try {
+      await channel.invokeMethod<void>('cancelMultiDownload', {'id': id});
+    } catch (e) {
+      appLog.warn('Download', '取消多线程下载失败', e);
+    }
+  }
+
+  /// 删除安装包（安装后清理，避免长期占内存）。
+  static Future<bool> deleteApk(String path) async {
+    try {
+      final ok = await channel.invokeMethod<bool>('deleteApk', {'path': path});
+      return ok == true;
+    } catch (_) {
+      return false;
     }
   }
 

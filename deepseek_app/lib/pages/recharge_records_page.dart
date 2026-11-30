@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 
 import '../core/api_exception.dart';
 import '../core/app_colors.dart';
+import '../core/refresh_notifier.dart';
 import '../core/service_locator.dart';
 import '../models/models.dart';
 import '../widgets/skeleton.dart';
@@ -34,6 +35,18 @@ class _RechargeRecordsPageState extends State<RechargeRecordsPage> {
       _isLoading = false;
     }
     _loadRecords(silent: cached != null);
+    // 支付到账后静默刷新记录。
+    dataRefreshNotifier.addListener(_onDataChanged);
+  }
+
+  void _onDataChanged() {
+    if (mounted) _loadRecords(silent: true);
+  }
+
+  @override
+  void dispose() {
+    dataRefreshNotifier.removeListener(_onDataChanged);
+    super.dispose();
   }
 
   Future<void> _loadRecords({bool silent = false}) async {

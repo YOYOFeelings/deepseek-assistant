@@ -29,10 +29,20 @@ class AppPrefs {
   /// 启动时自动检查 GitHub 新版本。
   bool autoCheckUpdate = true;
 
+  /// 下载源：github（GitHub Releases，可用加速）/ cnb（CNB Releases，直连不加速）。
+  /// 默认 GitHub，保持原有行为。
+  String downloadSource = 'github';
+
   /// 下载线路：auto（测速选最快）/ direct（直连 GitHub）/ 代理 id。
+  /// 仅当下载源为 github 时生效；CNB 源不走代理。
   String downloadProxy = 'auto';
 
-  /// 用户自定义代理，形如 https://example.com/ ，实际下载时会拼在原地址前。
+  /// 用户自定义代理模板，必须以 https:// 开头。
+  ///
+  /// 支持两种写法：
+  /// - 前缀式：`https://gh-proxy.com/` → 拼成 `前缀+原地址`；
+  /// - 模板式：`https://proxy.example.com/fetch?url={url}` → 把 `{url}` 替换成原地址。
+  /// 非 https 的地址会被拒绝，避免明文下载被篡改。
   String customProxy = '';
 
   /// 上次测速选出的最快线路。下载线路为 auto 时用它。
@@ -42,6 +52,13 @@ class AppPrefs {
   bool proxyForApi = true;
 
   ThemeMode themeMode = ThemeMode.system;
+
+  /// 导航栏样式：standard（Material 底部栏）/ glass（悬浮液态玻璃）。
+  /// 默认悬浮玻璃，设置页可随时切回经典样式。
+  String navBarStyle = 'glass';
+
+  static const String _navStandard = 'standard';
+  static const String _navGlass = 'glass';
 
   /// 匿名设备标识，登录接口需要。只在本地生成，不含任何硬件信息。
   String deviceId = '';
@@ -57,11 +74,13 @@ class AppPrefs {
         final map = jsonDecode(raw);
         if (map is Map) {
           autoCheckUpdate = map['autoCheckUpdate'] != false;
+          downloadSource = (map['downloadSource'] as String?) ?? 'github';
           downloadProxy = (map['downloadProxy'] as String?) ?? 'auto';
           customProxy = (map['customProxy'] as String?) ?? '';
           bestProxy = (map['bestProxy'] as String?) ?? 'direct';
           proxyForApi = map['proxyForApi'] != false;
           themeMode = _parseTheme(map['themeMode']);
+          navBarStyle = _parseNavBarStyle(map['navBarStyle']);
           deviceId = (map['deviceId'] as String?) ?? '';
         }
       }
@@ -69,6 +88,7 @@ class AppPrefs {
       appLog.warn('Prefs', '读取设置失败，使用默认值', e);
     }
     themeModeNotifier.value = themeMode;
+    navBarStyleNotifier.value = navBarStyle;
     if (deviceId.isEmpty) {
       deviceId = _newDeviceId();
       await save();
@@ -97,6 +117,9 @@ class AppPrefs {
     }
   }
 
+  String _parseNavBarStyle(dynamic value) =>
+      value == _navStandard ? _navStandard : _navGlass;
+
   String _newDeviceId() {
     const hex = '0123456789abcdef';
     final random = Random.secure();
@@ -109,11 +132,13 @@ class AppPrefs {
         key: _key,
         value: jsonEncode({
           'autoCheckUpdate': autoCheckUpdate,
+          'downloadSource': downloadSource,
           'downloadProxy': downloadProxy,
           'customProxy': customProxy,
           'bestProxy': bestProxy,
           'proxyForApi': proxyForApi,
           'themeMode': themeName,
+          'navBarStyle': navBarStyle,
           'deviceId': deviceId,
         }),
       );
@@ -138,3 +163,7 @@ AppPrefs get appPrefs => AppPrefs.instance;
 /// 主题模式。设置页改这里，根节点监听后立即换肤，不需要重启。
 final ValueNotifier<ThemeMode> themeModeNotifier =
     ValueNotifier<ThemeMode>(ThemeMode.system);
+
+/// 导航栏样式。设置页改这里，主页壳监听后立即切换，不需要重启。
+final ValueNotifier<String> navBarStyleNotifier =
+    ValueNotifier<String>('glass');

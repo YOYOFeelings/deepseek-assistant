@@ -184,7 +184,7 @@ class WebSmsLogin {
     overlay.insert(created);
 
     watchdog = Timer(const Duration(seconds: 46), () {
-      fail('登录提交后没等到登录态回执，请返回后重试（若网页已登录，可直接点「我已登录」）');
+      fail('登录提交后没等到登录态回执，验证码可能已失效，请重新获取后再试一次');
     });
 
     return completer.future;

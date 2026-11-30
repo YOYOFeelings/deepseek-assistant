@@ -260,10 +260,23 @@ class ModelUsage {
     required this.cost,
   });
 
-  /// 语音类模型：接口真的返回了 asr / tts 时才用它归类。
-  bool get isAsr => _matches(['asr', 'speech-to-text', 'stt']);
+  /// 语音类模型归类。
+  ///
+  /// 网页端的模型名花样很多（speech / whisper / audio / voice …），
+  /// 只认 asr / tts 两个词会把语音用量漏掉，表现为「网页有、App 显示没有」。
+  /// 这里尽量放宽关键词，同时保证 ASR 与 TTS 互不串类。
+  bool get isAsr => _matches([
+        'asr', 'speech-to-text', 'speech2text', 'stt',
+        'whisper', 'transcribe', 'recognition', '识别',
+      ]);
 
-  bool get isTts => _matches(['tts', 'text-to-speech', 'audio-speech']);
+  bool get isTts => _matches([
+        'tts', 'text-to-speech', 'text2speech', 'audio-speech',
+        'speech synthesis', 'synthesis', 'voice', '朗读', '合成',
+      ]);
+
+  /// 只要归到任一类语音就算语音模型。
+  bool get isVoice => isAsr || isTts || _matches(['speech', 'audio']);
 
   bool _matches(List<String> keys) {
     final lower = model.toLowerCase();

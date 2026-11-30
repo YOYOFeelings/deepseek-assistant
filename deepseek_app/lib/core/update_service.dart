@@ -33,7 +33,21 @@ class DownloadProxy {
 
   bool get isDirect => prefix.isEmpty;
 
-  String wrap(String url) => isDirect ? url : '$prefix$url';
+  /// 把原始下载链接套上线路。
+  ///
+  /// 支持两种模板：
+  /// - `{url}` 占位符：`https://proxy/?url={url}` → 替换占位符；
+  /// - 前缀式：`https://gh-proxy.com/` → 拼在前面。
+  /// 加速地址必须是 https，避免明文下载被中间人篡改。
+  String wrap(String url) {
+    if (isDirect) return url;
+    if (prefix.contains('{url}')) {
+      final wrapped = prefix.replaceAll('{url}', url);
+      return wrapped.startsWith('https://') ? wrapped : url;
+    }
+    if (!prefix.startsWith('https://')) return url;
+    return '$prefix$url';
+  }
 }
 
 /// 内置线路。测速会自动筛掉挂掉的那些。
@@ -185,6 +199,14 @@ class UpdateService {
   static String get _latestApi =>
       'https://api.github.com/repos/${GitHubConfig.owner}/${GitHubConfig.repo}/releases/latest';
 
+  /// CNB 源 API。Release 结构与 GitHub 兼容，共用 _parseRelease。
+  /// CNB 国内直连速度快，且不需要任何加速代理。
+  static const String _cnbLatestApi =
+      'https://api.cnb.cool/YOYOFeelings/deepseek-assistant/-/releases';
+
+  /// 当前是否使用 CNB 下载源。
+  bool get useCnb => _prefs.downloadSource == 'cnb';
+
   Future<ReleaseInfo> checkLatest() async {
     Object? lastError;
     for (final url in _apiCandidates()) {
@@ -192,7 +214,7 @@ class UpdateService {
         final response = await _client.get(
           Uri.parse(url),
           headers: const {
-            'Accept': 'application/vnd.github+json',
+            'Accept': 'application/vnd.cnb.api+json, application/vnd.github+json',
             'User-Agent': 'Deepseek-KRY-Updater',
           },
         ).timeout(_apiTimeout);
@@ -200,17 +222,29 @@ class UpdateService {
           throw const UpdateException('仓库还没有发布任何版本');
         }
         if (response.statusCode == 403 || response.statusCode == 429) {
-          throw const UpdateException('GitHub 接口访问太频繁，请稍后再试');
+          throw const UpdateException('接口访问太频繁，请稍后再试');
         }
         if (response.statusCode != 200) {
-          throw UpdateException('GitHub 返回 ${response.statusCode}');
+          throw UpdateException('服务器返回 ${response.statusCode}');
         }
         final data = jsonDecode(utf8.decode(response.bodyBytes));
-        if (data is! Map) {
+        // CNB 的 /releases 返回列表，取第一个（接口按发布时间倒序）。
+        dynamic releaseBody = data;
+        if (data is List) {
+          if (data.isEmpty) {
+            throw const UpdateException('仓库还没有发布任何版本');
+          }
+          releaseBody = data.firstWhere(
+            (r) => r is Map && r['draft'] != true,
+            orElse: () => data.first,
+          );
+        }
+        if (releaseBody is! Map) {
           throw const UpdateException('版本信息格式异常');
         }
-        final release = _parseRelease(Map<String, dynamic>.from(data));
-        appLog.info('Update', '检测到最新版本 ${release.tag}', release.htmlUrl);
+        final release = _parseRelease(Map<String, dynamic>.from(releaseBody));
+        appLog.info('Update', '检测到最新版本 ${release.tag}（${useCnb ? 'CNB' : 'GitHub'}）',
+            release.htmlUrl);
         return release;
       } catch (e) {
         lastError = e;
@@ -218,11 +252,14 @@ class UpdateService {
       }
     }
     if (lastError is UpdateException) throw lastError;
-    throw const UpdateException('暂时连不上 GitHub，请检查网络或换个代理线路');
+    throw UpdateException('暂时连不上版本服务器（${useCnb ? 'CNB' : 'GitHub'}），请检查网络');
   }
 
-  /// 直连优先；国内网络下 api.github.com 经常连不上，再走两个公共中转。
+  /// 按下载源挑 API 候选。
+  /// - CNB：直接拉 releases 列表（取第一个），不走代理；
+  /// - GitHub：直连优先，国内网络下再走两个公共中转。
   List<String> _apiCandidates() {
+    if (useCnb) return const [_cnbLatestApi];
     final list = <String>[_latestApi];
     if (_prefs.proxyForApi) {
       list.add('https://gh-proxy.com/$_latestApi');
@@ -353,12 +390,19 @@ class UpdateService {
   DownloadProxy resolveProxy(String? overrideId) {
     final id = overrideId ?? _prefs.downloadProxy;
     if (id == 'custom') {
-      final prefix = _prefs.customProxy.trim();
+      var prefix = _prefs.customProxy.trim();
+      // 加速前缀必须 https；模板式（含 {url}）不加尾斜杠，前缀式补齐。
+      if (prefix.isNotEmpty && !prefix.contains('{url}') && !prefix.endsWith('/')) {
+        prefix = '$prefix/';
+      }
+      if (prefix.isNotEmpty && !prefix.startsWith('https://')) {
+        appLog.warn('Update', '自定义加速地址不是 https，已忽略');
+        prefix = '';
+      }
       return DownloadProxy(
         id: 'custom',
         name: '自定义线路',
-        prefix:
-            prefix.isEmpty ? '' : (prefix.endsWith('/') ? prefix : '$prefix/'),
+        prefix: prefix,
         note: prefix,
       );
     }
@@ -374,8 +418,11 @@ class UpdateService {
     );
   }
 
-  /// 把一个 GitHub 地址套上当前线路。
-  String wrapUrl(String url) => resolveProxy(null).wrap(url);
+  /// 把下载链接套上当前线路。CNB 源直连不加速（也无需加速）。
+  String wrapUrl(String url) {
+    if (useCnb) return url;
+    return resolveProxy(null).wrap(url);
+  }
 
   bool isNewer(String latest, String current) {
     List<int> parse(String value) {

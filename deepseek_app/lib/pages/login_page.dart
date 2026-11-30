@@ -1120,7 +1120,12 @@ class _WebLoginViewState extends State<_WebLoginView> {
       ..setNavigationDelegate(NavigationDelegate(
         onPageStarted: (_) => _safeSetState(() => _isLoading = true),
         onProgress: (p) => _safeSetState(() => _progress = p),
-        onPageFinished: (_) => _safeSetState(() => _isLoading = false),
+        onPageFinished: (_) async {
+          _safeSetState(() => _isLoading = false);
+          // 页面每次跳转都补一次探针：官方登录成功后会跳走，
+          // 凭证常只留在请求头/Cookie，普通脚本脚本读不到。
+          await WebToken.installProbe(_controller);
+        },
         onWebResourceError: (e) {
           if (e.errorCode != -3) {
             _safeSetState(() =>
@@ -1150,44 +1155,12 @@ class _WebLoginViewState extends State<_WebLoginView> {
     );
   }
 
-  Future<String?> _readWebToken() async {
-    const script = r'''
-(function(){
-  var keys = ['userToken','deepseek_session','token'];
-  for (var i = 0; i < keys.length; i++) {
-    var raw = localStorage.getItem(keys[i]);
-    if (!raw) continue;
-    try {
-      var obj = JSON.parse(raw);
-      if (obj && typeof obj === 'object' && obj.value) return obj.value;
-      if (typeof obj === 'string' && obj.length > 20) return obj;
-    } catch (e) {
-      if (raw.length > 20) return raw;
-    }
-  }
-  return '';
-})()
-''';
-    try {
-      final result = await _controller.runJavaScriptReturningResult(script);
-      var value = result.toString().trim();
-      if (value.startsWith('"') && value.endsWith('"')) {
-        try {
-          value = jsonDecode(value) as String;
-        } catch (_) {
-          value = value.substring(1, value.length - 1);
-        }
-      }
-      return value.isEmpty ? null : value;
-    } catch (_) {
-      return null;
-    }
-  }
-
   Future<void> _pollToken() async {
     if (_busy) return;
-    final token = await _readWebToken();
-    if (token == null || token == _triedToken) return;
+    // 统一走 WebToken：页面存储 + Cookie + 请求头探针四路合并。
+    // 旧实现只读 localStorage，登录态只在 Cookie 时就会「网页已登录、原生拿不到」。
+    final token = await WebToken.readOnce(_controller);
+    if (token == null || token.isEmpty || token == _triedToken) return;
     _busy = true;
     _triedToken = token;
     try {
@@ -1199,9 +1172,38 @@ class _WebLoginViewState extends State<_WebLoginView> {
       appLog.warn('Auth', '网页凭证校验失败：${e.message}');
       // 刚写入的 token 可能还没生效，允许重新尝试几次。
       if (_failCount < 3) _triedToken = null;
-    } catch (_) {
+    } catch (e) {
+      _failCount++;
+      appLog.warn('Auth', '网页凭证校验异常', e);
       if (_failCount < 3) _triedToken = null;
     } finally {
+      _busy = false;
+    }
+  }
+
+  /// 用户在网页里手动登录完成后点「我已登录」，立即抓一次凭证，
+  /// 不必干等轮询，也不会因为页面跳转销毁 XHR 回调而漏掉。
+  Future<void> _onConfirmLoggedIn() async {
+    if (_busy) return;
+    _safeSetState(() => _busy = true);
+    try {
+      final token = await WebToken.readOnce(_controller);
+      if (token == null || token.isEmpty) {
+        _safeSetState(() => _errorMessage = '还没读到登录态，请在网页里完成登录后再点一次');
+        return;
+      }
+      _triedToken = token;
+      await deepSeekApi.login(token);
+      appLog.info('Auth', '网页登录成功（手动确认）');
+      if (mounted) widget.onLoggedIn();
+    } on ApiException catch (e) {
+      _safeSetState(() => _errorMessage = e.message);
+    } catch (e) {
+      appLog.warn('Auth', '手动确认登录异常', e);
+      _safeSetState(() => _errorMessage = '登录态校验失败，请稍后重试');
+    } finally {
+      if (mounted && !_busy) _safeSetState(() => _busy = false);
+      // onLoggedIn 会关闭页面，这里兜底复位，避免 mounted 已变 false。
       _busy = false;
     }
   }
@@ -1243,6 +1245,42 @@ class _WebLoginViewState extends State<_WebLoginView> {
                     onPressed: _reload,
                     icon: const Icon(Icons.refresh, size: 20),
                     tooltip: '刷新页面',
+                  ),
+                ),
+              ),
+              // 网页登录完成后凭证可能只在 Cookie/请求头，自动轮询会漏。
+              // 给用户一个显式按钮，点一下立即抓凭证，解决「已登录却进不去」。
+              Positioned(
+                left: 8,
+                bottom: 8,
+                child: Material(
+                  color: scheme.primaryContainer,
+                  borderRadius: BorderRadius.circular(20),
+                  child: InkWell(
+                    onTap: _busy ? null : _onConfirmLoggedIn,
+                    borderRadius: BorderRadius.circular(20),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 14, vertical: 8),
+                      child: Row(mainAxisSize: MainAxisSize.min, children: [
+                        if (_busy)
+                          SizedBox(
+                            width: 14,
+                            height: 14,
+                            child: CircularProgressIndicator(
+                                strokeWidth: 2, color: scheme.onPrimaryContainer),
+                          )
+                        else
+                          Icon(Icons.login,
+                              size: 16, color: scheme.onPrimaryContainer),
+                        const SizedBox(width: 6),
+                        Text('我已登录',
+                            style: TextStyle(
+                                color: scheme.onPrimaryContainer,
+                                fontSize: 12,
+                                fontWeight: FontWeight.w600)),
+                      ]),
+                    ),
                   ),
                 ),
               ),

@@ -9,12 +9,12 @@ import 'package:fl_chart/fl_chart.dart';
 import '../core/api_exception.dart';
 import '../core/app_colors.dart';
 import '../core/app_log.dart';
+import '../core/refresh_notifier.dart';
 import '../core/service_locator.dart';
 import '../models/models.dart';
 import '../widgets/date_range_dialog.dart';
 import '../widgets/md3_select.dart';
 import '../widgets/skeleton.dart';
-import 'api_keys_page.dart';
 
 /// 概览页：余额、仿官方用量趋势。
 ///
@@ -37,7 +37,6 @@ class _OverviewPageState extends State<OverviewPage> {
   List<ApiKeyInfo> _apiKeys = [];
   UsageRange _range = const UsageRange(UsagePreset.last7);
   String _selectedKey = _allKeys;
-  bool _showFab = true;
   bool _isLoading = true;
   bool _usageLoading = false;
   bool _isRefreshing = false;
@@ -62,6 +61,19 @@ class _OverviewPageState extends State<OverviewPage> {
     }
     _apiKeys = dataCache.apiKeys ?? const [];
     _loadData(silent: cached != null);
+
+    // 支付成功后充值页会广播，这里静默重拉余额与用量。
+    dataRefreshNotifier.addListener(_onDataChanged);
+  }
+
+  void _onDataChanged() {
+    if (mounted) _loadData(silent: true);
+  }
+
+  @override
+  void dispose() {
+    dataRefreshNotifier.removeListener(_onDataChanged);
+    super.dispose();
   }
 
   /// 返回是否成功：切换时间范围失败时要靠它回滚标签，避免范围和数字对不上。
@@ -252,24 +264,6 @@ class _OverviewPageState extends State<OverviewPage> {
     setState(() => _selectedKey = previous);
   }
 
-  bool _onScroll(ScrollNotification notification) {
-    if (notification is ScrollUpdateNotification) {
-      final delta = notification.scrollDelta ?? 0;
-      if (delta.abs() < 2) return false;
-      final shouldHide = delta > 0 && notification.metrics.pixels > 80;
-      if (shouldHide == _showFab) {
-        setState(() => _showFab = !shouldHide);
-      }
-    }
-    return false;
-  }
-
-  void _addApiKey() {
-    Navigator.of(context).push(
-      MaterialPageRoute(builder: (_) => const ApiKeysPage()),
-    );
-  }
-
   /// 下拉里的 Key 值：优先用 tracking_id，没有就退回名字，和用量 series 的归并口径一致。
   String _keyValue(ApiKeyInfo key) =>
       key.trackingId.isNotEmpty ? key.trackingId : 'name:${key.name}';
@@ -349,24 +343,7 @@ class _OverviewPageState extends State<OverviewPage> {
             ),
         ],
       ),
-      floatingActionButton: AnimatedSlide(
-        offset: _showFab ? Offset.zero : const Offset(0, 1.6),
-        duration: const Duration(milliseconds: 450),
-        curve: Curves.easeOutBack,
-        child: AnimatedOpacity(
-          opacity: _showFab ? 1 : 0,
-          duration: const Duration(milliseconds: 220),
-          curve: Curves.easeOut,
-          child: FloatingActionButton.extended(
-            onPressed: _addApiKey,
-            icon: const Icon(Icons.add),
-            label: const Text('添加'),
-          ),
-        ),
-      ),
-      body: NotificationListener<ScrollNotification>(
-        onNotification: _onScroll,
-        child: RefreshIndicator(
+      body: RefreshIndicator(
           onRefresh: () => _loadData(silent: true),
           child: ListView(
             padding: const EdgeInsets.all(AppStyles.pagePadding),
@@ -411,7 +388,6 @@ class _OverviewPageState extends State<OverviewPage> {
             ],
           ),
         ),
-      ),
     );
   }
 
@@ -1041,7 +1017,7 @@ class _OverviewPageState extends State<OverviewPage> {
             child: _buildBarChart(values, _fullLabels(), format),
           ),
           const SizedBox(height: 4),
-          Text('点击柱子查看数值',
+          Text('点击折线查看数值',
               style: TextStyle(
                 fontSize: 10,
                 color: Theme.of(context).colorScheme.onSurfaceVariant,
@@ -1056,9 +1032,6 @@ class _OverviewPageState extends State<OverviewPage> {
   /// 关键点：模型不合并。一个 Key 同时用过 flash 和 pro 时，
   /// 这里按模型逐行列出 tokens、请求数与费用，费用高的排前面。
   Widget _buildKeyBlock(KeyUsageGroup group) {
-    final hourly = _series([group], (p) => p.cost);
-    final labels = _fullLabels();
-    final axisLabels = _axisLabels();
     final title = group.keyName.isEmpty ? '未命名 Key' : group.keyName;
     final models = group.modelTotals;
     return Card(
@@ -1097,12 +1070,150 @@ class _OverviewPageState extends State<OverviewPage> {
             const Divider(height: 18),
           ],
           SizedBox(
-            height: 110,
-            child: _buildAreaChart(hourly, labels, axisLabels),
+            height: 130,
+            child: _buildModelLinesChart(group),
           ),
         ]),
       ),
     );
+  }
+
+  /// 单个 Key 的费用趋势：按模型拆成多条折线，每个模型一种颜色。
+  ///
+  /// 用户要求「两个模型合并在一起时折线必须是不同颜色」。
+  /// 所以不再把所有模型的 cost 累加成一条线，而是按 point.model 分组，
+  /// 每条线用 [_modelColor] 上色，下方带图例标出模型名与颜色。
+  Widget _buildModelLinesChart(KeyUsageGroup group) {
+    final scheme = Theme.of(context).colorScheme;
+    final byModel = <String, List<KeyUsagePoint>>{};
+    for (final point in group.points) {
+      final key = point.model.isEmpty ? '未标注模型' : point.model;
+      byModel.putIfAbsent(key, () => []).add(point);
+    }
+    // 单一模型时用面积折线（渐变），多模型时用多色折线。
+    final bars = <LineChartBarData>[];
+    for (final entry in byModel.entries) {
+      final values = _pointsSeries(entry.value, (p) => p.cost);
+      final color = _modelColor(ModelUsage(
+        model: entry.key,
+        tokens: 0,
+        requests: 0,
+        cost: 0,
+      ));
+      bars.add(LineChartBarData(
+        spots: [
+          for (var i = 0; i < values.length; i++)
+            FlSpot(i.toDouble(), values[i]),
+        ],
+        isCurved: true,
+        barWidth: 2.2,
+        color: color,
+        dotData: const FlDotData(show: false),
+        belowBarData: byModel.length == 1
+            ? BarAreaData(
+                show: true,
+                gradient: LinearGradient(
+                  begin: Alignment.topCenter,
+                  end: Alignment.bottomCenter,
+                  colors: [
+                    color.withValues(alpha: 0.3),
+                    color.withValues(alpha: 0.02),
+                  ],
+                ),
+              )
+            : BarAreaData(show: false),
+      ));
+    }
+
+    return Column(children: [
+      Expanded(
+        child: LineChart(LineChartData(
+          lineTouchData: LineTouchData(
+            enabled: true,
+            handleBuiltInTouches: true,
+            touchTooltipData: LineTouchTooltipData(
+              getTooltipColor: (_) => scheme.inverseSurface,
+              fitInsideHorizontally: true,
+              fitInsideVertically: true,
+              getTooltipItems: (spots) => [
+                for (final spot in spots)
+                  LineTooltipItem(
+                    '¥${spot.y.toStringAsFixed(2)}',
+                    TextStyle(color: scheme.onInverseSurface, fontSize: 11),
+                  ),
+              ],
+            ),
+          ),
+          gridData: FlGridData(
+            show: true,
+            drawVerticalLine: false,
+            getDrawingHorizontalLine: (_) => FlLine(
+              color: AppColors.consumed.withValues(alpha: 0.2),
+              strokeWidth: 1,
+            ),
+          ),
+          titlesData: FlTitlesData(
+            bottomTitles: AxisTitles(sideTitles: _bottomTitles(_axisLabels())),
+            leftTitles:
+                const AxisTitles(sideTitles: SideTitles(showTitles: false)),
+            topTitles:
+                const AxisTitles(sideTitles: SideTitles(showTitles: false)),
+            rightTitles:
+                const AxisTitles(sideTitles: SideTitles(showTitles: false)),
+          ),
+          borderData: FlBorderData(show: false),
+          lineBarsData: bars,
+        )),
+      ),
+      if (byModel.length > 1)
+        Wrap(
+          spacing: 12,
+          children: [
+            for (final entry in byModel.entries)
+              Row(mainAxisSize: MainAxisSize.min, children: [
+                Container(
+                  width: 8,
+                  height: 8,
+                  decoration: BoxDecoration(
+                    color: _modelColor(ModelUsage(
+                      model: entry.key,
+                      tokens: 0,
+                      requests: 0,
+                      cost: 0,
+                    )),
+                    shape: BoxShape.circle,
+                  ),
+                ),
+                const SizedBox(width: 4),
+                Text(entry.key,
+                    style: const TextStyle(fontSize: 10),
+                    overflow: TextOverflow.ellipsis),
+              ]),
+          ],
+        ),
+    ]);
+  }
+
+  /// 把一组 point 按当前范围铺成序列（供模型拆分折线用）。
+  List<double> _pointsSeries(
+    List<KeyUsagePoint> points,
+    double Function(KeyUsagePoint) pick,
+  ) {
+    if (_range.isHourly) {
+      final slots = List<double>.filled(24, 0);
+      for (final point in points) {
+        if (point.hour >= 0 && point.hour < 24) slots[point.hour] += pick(point);
+      }
+      return slots;
+    }
+    final days = _dayKeys();
+    final index = {for (var i = 0; i < days.length; i++) days[i]: i};
+    final values = List<double>.filled(days.length, 0);
+    for (final point in points) {
+      final slot = index[point.date];
+      if (slot != null) values[slot] += pick(point);
+    }
+    return values;
   }
 
   Widget _modelTableHeader() {
@@ -1216,81 +1327,14 @@ class _OverviewPageState extends State<OverviewPage> {
         },
       );
 
-  double _barWidth(int count) => count <= 7 ? 10 : (count <= 16 ? 6 : 4);
-
+  /// 金额 / Tokens 趋势折线图。
+  ///
+  /// 用户要求金额用折线而非条形：折线更能看出消费随时间的变化走势。
+  /// [format] 决定 tooltip 的格式化（金额带 ¥、Tokens 用紧凑写法）。
   Widget _buildBarChart(
     List<double> values,
     List<String> labels,
     String Function(double) format,
-  ) {
-    final peak = values.reduce((a, b) => a > b ? a : b);
-    final scheme = Theme.of(context).colorScheme;
-    return BarChart(BarChartData(
-      // 打开触摸提示：点某根柱子就显示该时间点的具体数值。
-      barTouchData: BarTouchData(
-        enabled: true,
-        // 热区放大：柱子本身很窄，只点柱子经常点不中。
-        // 横向 ±10、纵向整块图都给响应，手指按在哪一列都算。
-        touchExtraThreshold: const EdgeInsets.symmetric(
-          horizontal: 10,
-          vertical: 40,
-        ),
-        handleBuiltInTouches: true,
-        touchTooltipData: BarTouchTooltipData(
-          getTooltipColor: (_) => scheme.inverseSurface,
-          tooltipRoundedRadius: 8,
-          tooltipPadding:
-              const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-          tooltipMargin: 6,
-          fitInsideHorizontally: true,
-          fitInsideVertically: true,
-          getTooltipItem: (group, groupIndex, rod, rodIndex) {
-            final index = group.x.toInt();
-            final label =
-                index >= 0 && index < labels.length ? labels[index] : '';
-            return BarTooltipItem(
-              '$label  ${format(rod.toY)}',
-              TextStyle(color: scheme.onInverseSurface, fontSize: 12),
-            );
-          },
-        ),
-      ),
-      gridData: FlGridData(
-        show: true,
-        drawVerticalLine: false,
-        getDrawingHorizontalLine: (_) => FlLine(
-          color: AppColors.consumed.withValues(alpha: 0.25),
-          strokeWidth: 1,
-        ),
-      ),
-      titlesData: FlTitlesData(
-        bottomTitles: AxisTitles(sideTitles: _bottomTitles(_axisLabels())),
-        leftTitles: const AxisTitles(sideTitles: SideTitles(showTitles: false)),
-        topTitles: const AxisTitles(sideTitles: SideTitles(showTitles: false)),
-        rightTitles:
-            const AxisTitles(sideTitles: SideTitles(showTitles: false)),
-      ),
-      borderData: FlBorderData(show: false),
-      barGroups: [
-        for (var i = 0; i < values.length; i++)
-          BarChartGroupData(x: i, barRods: [
-            BarChartRodData(
-              toY: values[i],
-              color: peak > 0 && values[i] == peak
-                  ? AppColors.chartPrimary
-                  : AppColors.chartPrimarySoft,
-              width: _barWidth(values.length),
-              borderRadius: BorderRadius.circular(3),
-            ),
-          ]),
-      ],
-    ));
-  }
-
-  Widget _buildAreaChart(
-    List<double> values,
-    List<String> labels,
-    List<String> axisLabels,
   ) {
     final spots = <FlSpot>[
       for (var i = 0; i < values.length; i++) FlSpot(i.toDouble(), values[i]),
@@ -1312,7 +1356,7 @@ class _OverviewPageState extends State<OverviewPage> {
             for (final spot in touchedSpots)
               LineTooltipItem(
                 '${spot.x.toInt() >= 0 && spot.x.toInt() < labels.length ? labels[spot.x.toInt()] : ''}'
-                '  ¥${spot.y.toStringAsFixed(2)}',
+                '  ${format(spot.y)}',
                 TextStyle(color: scheme.onInverseSurface, fontSize: 12),
               ),
           ],
@@ -1327,7 +1371,7 @@ class _OverviewPageState extends State<OverviewPage> {
         ),
       ),
       titlesData: FlTitlesData(
-        bottomTitles: AxisTitles(sideTitles: _bottomTitles(axisLabels)),
+        bottomTitles: AxisTitles(sideTitles: _bottomTitles(_axisLabels())),
         leftTitles: const AxisTitles(sideTitles: SideTitles(showTitles: false)),
         topTitles: const AxisTitles(sideTitles: SideTitles(showTitles: false)),
         rightTitles:
@@ -1338,16 +1382,24 @@ class _OverviewPageState extends State<OverviewPage> {
         LineChartBarData(
           spots: spots,
           isCurved: true,
-          barWidth: 2,
+          barWidth: 2.5,
           color: AppColors.chartPrimary,
-          dotData: const FlDotData(show: false),
+          dotData: FlDotData(
+            show: values.length <= 16,
+            getDotPainter: (spot, percent, bar, index) => FlDotCirclePainter(
+              radius: 3,
+              color: AppColors.chartPrimary,
+              strokeWidth: 1.5,
+              strokeColor: scheme.surface,
+            ),
+          ),
           belowBarData: BarAreaData(
             show: true,
             gradient: LinearGradient(
               begin: Alignment.topCenter,
               end: Alignment.bottomCenter,
               colors: [
-                AppColors.chartPrimary.withValues(alpha: 0.35),
+                AppColors.chartPrimary.withValues(alpha: 0.3),
                 AppColors.chartPrimary.withValues(alpha: 0.02),
               ],
             ),
