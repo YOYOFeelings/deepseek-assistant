@@ -10,6 +10,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 import 'app_log.dart';
+import '../widgets/glass_nav_bar.dart';
 
 /// 本地偏好设置。
 ///
@@ -57,6 +58,9 @@ class AppPrefs {
   /// 默认悬浮玻璃，设置页可随时切回经典样式。
   String navBarStyle = 'glass';
 
+  /// 悬浮导航栏停靠位置（底部/左/右/顶 + 沿边偏移），长按拖拽后保存。
+  GlassNavPosition navBarPosition = GlassNavPosition.defaultPosition;
+
   static const String _navStandard = 'standard';
   static const String _navGlass = 'glass';
 
@@ -81,6 +85,9 @@ class AppPrefs {
           proxyForApi = map['proxyForApi'] != false;
           themeMode = _parseTheme(map['themeMode']);
           navBarStyle = _parseNavBarStyle(map['navBarStyle']);
+          navBarPosition = GlassNavPosition.fromJson(
+            map['navBarPosition'] as Map<dynamic, dynamic>?,
+          );
           deviceId = (map['deviceId'] as String?) ?? '';
         }
       }
@@ -139,6 +146,7 @@ class AppPrefs {
           'proxyForApi': proxyForApi,
           'themeMode': themeName,
           'navBarStyle': navBarStyle,
+          'navBarPosition': navBarPosition.toJson(),
           'deviceId': deviceId,
         }),
       );

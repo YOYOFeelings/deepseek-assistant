@@ -161,6 +161,9 @@ class ReleaseInfo {
   final String apkName;
   final String apkUrl;
   final int apkSize;
+
+  /// 安装包的 SHA-256 摘要（version.json 里提供），用于校验下载完整性。
+  final String apkSha256;
   final DateTime publishedAt;
 
   const ReleaseInfo({
@@ -171,6 +174,7 @@ class ReleaseInfo {
     required this.apkName,
     required this.apkUrl,
     required this.apkSize,
+    this.apkSha256 = '',
     required this.publishedAt,
   });
 
@@ -208,8 +212,19 @@ class UpdateService {
   static const String _cnbLatestApi =
       'https://cnb.cool/YOYOFeelings/deepseek-assistant/-/git/raw/main/version.json?raw=1';
 
+  /// 测试版（Beta）版本清单：读取 beta 分支上的 version.json。
+  /// 与正式版共用结构，但先发出来给用户验证，确认稳定后才合入 main 正式发布。
+  static const String _betaLatestApi =
+      'https://cnb.cool/YOYOFeelings/deepseek-assistant/-/git/raw/beta/version.json?raw=1';
+
   /// 当前是否使用 CNB 下载源。
   bool get useCnb => _prefs.downloadSource == 'cnb';
+
+  /// 当前是否使用测试版通道。
+  bool get useBeta => _prefs.downloadSource == 'beta';
+
+  /// 是否走 CNB 直连（CNB 正式源与测试版都不需要加速代理）。
+  bool get _useDirectCnb => useCnb || useBeta;
 
   Future<ReleaseInfo> checkLatest() async {
     Object? lastError;
@@ -250,7 +265,8 @@ class UpdateService {
           throw const UpdateException('版本信息格式异常');
         }
         final release = _parseRelease(Map<String, dynamic>.from(releaseBody));
-        appLog.info('Update', '检测到最新版本 ${release.tag}（${useCnb ? 'CNB' : 'GitHub'}）',
+        final sourceLabel = useBeta ? '测试版' : (useCnb ? 'CNB' : 'GitHub');
+        appLog.info('Update', '检测到最新版本 ${release.tag}（$sourceLabel）',
             release.htmlUrl);
         return release;
       } catch (e) {
@@ -259,13 +275,16 @@ class UpdateService {
       }
     }
     if (lastError is UpdateException) throw lastError;
-    throw UpdateException('暂时连不上版本服务器（${useCnb ? 'CNB' : 'GitHub'}），请检查网络');
+    final sourceLabel = useBeta ? '测试版' : (useCnb ? 'CNB' : 'GitHub');
+    throw UpdateException('暂时连不上版本服务器（$sourceLabel），请检查网络');
   }
 
   /// 按下载源挑 API 候选。
+  /// - 测试版：读取 beta 分支的 version.json，不走代理；
   /// - CNB：直接拉 releases 列表（取第一个），不走代理；
   /// - GitHub：直连优先，国内网络下再走两个公共中转。
   List<String> _apiCandidates() {
+    if (useBeta) return const [_betaLatestApi];
     if (useCnb) return const [_cnbLatestApi];
     final list = <String>[_latestApi];
     if (_prefs.proxyForApi) {
@@ -280,6 +299,7 @@ class UpdateService {
     String apkUrl = '';
     String apkName = '';
     var apkSize = 0;
+    var apkSha256 = '';
     if (assets is List) {
       for (final asset in assets) {
         if (asset is! Map) continue;
@@ -288,6 +308,14 @@ class UpdateService {
         apkUrl = '${asset['browser_download_url'] ?? ''}';
         apkName = name;
         apkSize = (asset['size'] as num?)?.toInt() ?? 0;
+        apkSha256 = '${asset['sha256'] ?? ''}';
+        // 有些源把摘要放在 digest 字段里（sha256:xxxx）。
+        if (apkSha256.isEmpty) {
+          final digest = '${asset['digest'] ?? ''}';
+          if (digest.startsWith('sha256:')) {
+            apkSha256 = digest.substring(7);
+          }
+        }
         break;
       }
     }
@@ -302,6 +330,7 @@ class UpdateService {
       apkName: apkName,
       apkUrl: apkUrl,
       apkSize: apkSize,
+      apkSha256: apkSha256,
       publishedAt:
           DateTime.tryParse('${data['published_at'] ?? ''}') ?? DateTime.now(),
     );
@@ -425,14 +454,18 @@ class UpdateService {
     );
   }
 
-  /// 把下载链接套上当前线路。CNB 源直连不加速（也无需加速）。
+  /// 把下载链接套上当前线路。CNB 源与测试版都直连，不加速（也无需加速）。
   String wrapUrl(String url) {
-    if (useCnb) return url;
+    if (_useDirectCnb) return url;
     return resolveProxy(null).wrap(url);
   }
 
+  /// 语义化版本比较：先比核心数字段，再正确处理预发布标签。
+  /// 约定：正式版 > 同号的任意预发布版；预发布版之间按标签字典序比较
+  /// （beta.2 > beta.1）。这样 2.0.9-beta.1 不会被当成比 2.0.8 更旧，
+  /// 也不会出现 beta 版之间互相「已是最新」的问题。
   bool isNewer(String latest, String current) {
-    List<int> parse(String value) {
+    List<int> coreParts(String value) {
       final clean = value.replaceFirst(RegExp(r'^v', caseSensitive: false), '');
       final core = clean.split('-').first.split('+').first;
       return core
@@ -441,15 +474,29 @@ class UpdateService {
           .toList(growable: false);
     }
 
-    final a = parse(latest);
-    final b = parse(current);
-    final length = a.length > b.length ? a.length : b.length;
+    String preRelease(String value) {
+      final clean = value.replaceFirst(RegExp(r'^v', caseSensitive: false), '');
+      final dash = clean.indexOf('-');
+      if (dash < 0) return '';
+      return clean.substring(dash + 1).split('+').first;
+    }
+
+    final aCore = coreParts(latest);
+    final bCore = coreParts(current);
+    final length = aCore.length > bCore.length ? aCore.length : bCore.length;
     for (var i = 0; i < length; i++) {
-      final x = i < a.length ? a[i] : 0;
-      final y = i < b.length ? b[i] : 0;
+      final x = i < aCore.length ? aCore[i] : 0;
+      final y = i < bCore.length ? bCore[i] : 0;
       if (x != y) return x > y;
     }
-    return false;
+
+    // 核心号相同：无预发布标签的是正式版，比任何预发布版新。
+    final aPre = preRelease(latest);
+    final bPre = preRelease(current);
+    if (aPre.isEmpty && bPre.isEmpty) return false;
+    if (aPre.isEmpty) return true; // latest 是正式版，current 是 beta
+    if (bPre.isEmpty) return false; // latest 是 beta，current 是正式版
+    return aPre.compareTo(bPre) > 0;
   }
 }
 

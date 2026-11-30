@@ -74,18 +74,27 @@ class MainActivity : FlutterActivity() {
                             val url = call.argument<String>("url").orEmpty()
                             val path = call.argument<String>("path").orEmpty()
                             val size = (call.argument<Number>("size"))?.toLong() ?: 0L
+                            val sha256 = call.argument<String>("sha256").orEmpty()
                             if (url.isEmpty() || path.isEmpty()) {
                                 result.error("bad_args", "下载地址或路径为空", null)
                                 return@setMethodCallHandler
                             }
-                            val id = multiDownloader!!.start(url, path, size)
+                            val id = multiDownloader!!.start(url, path, size, sha256)
                             result.success(id)
                         }
 
                         "checkExistingApk" -> {
                             val path = call.argument<String>("path").orEmpty()
                             val size = (call.argument<Number>("size"))?.toLong() ?: 0L
-                            result.success(multiDownloader!!.checkExisting(path, size))
+                            val sha256 = call.argument<String>("sha256").orEmpty()
+                            result.success(multiDownloader!!.checkExisting(path, size, sha256))
+                        }
+
+                        "verifyApk" -> {
+                            val path = call.argument<String>("path").orEmpty()
+                            val size = (call.argument<Number>("size"))?.toLong() ?: 0L
+                            val sha256 = call.argument<String>("sha256").orEmpty()
+                            result.success(multiDownloader!!.verifyApk(path, size, sha256))
                         }
 
                         "cancelMultiDownload" -> {

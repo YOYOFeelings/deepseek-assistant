@@ -278,6 +278,11 @@ class _SettingsPageState extends State<SettingsPage> {
                             label: Text('CNB'),
                             icon: Icon(Icons.rocket_launch_outlined, size: 16),
                           ),
+                          ButtonSegment(
+                            value: 'beta',
+                            label: Text('测试版'),
+                            icon: Icon(Icons.science_outlined, size: 16),
+                          ),
                         ],
                         selected: {appPrefs.downloadSource},
                         onSelectionChanged: (v) => _save(() {
@@ -286,9 +291,11 @@ class _SettingsPageState extends State<SettingsPage> {
                       ),
                       const SizedBox(height: 6),
                       Text(
-                        appPrefs.downloadSource == 'cnb'
-                            ? 'CNB 国内直连，速度更快，无需加速'
-                            : 'GitHub 可使用加速线路（仅 https）',
+                        switch (appPrefs.downloadSource) {
+                          'cnb' => 'CNB 国内直连，速度更快，无需加速',
+                          'beta' => '测试版：先体验最新改动，确认稳定后再发正式版',
+                          _ => 'GitHub 可使用加速线路（仅 https）',
+                        },
                         style: TextStyle(
                           fontSize: 11,
                           color: scheme.onSurfaceVariant,

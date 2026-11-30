@@ -9,10 +9,12 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:http/http.dart' as http;
 
-/// 公告接口地址。留空时跳过网络，直接使用本地缓存或内置公告。
+/// 公告接口地址。网络优先拉取，失败时回退本地缓存或内置公告。
 ///
-/// 发布时由运维填入正式地址，客户端无需改代码。
-const String announcementUrl = '';
+/// 使用仓库内公开的 announcements.json，经 CNB raw 端点匿名读取，
+/// 与 version.json 同一套 CDN，无需登录、无需后端。更新公告只改仓库文件即可。
+const String announcementUrl =
+    'https://cnb.cool/YOYOFeelings/deepseek-assistant/-/git/raw/main/announcements.json?raw=1';
 
 /// 全局公告版本号。仓库检测到公告有变化时自增，页面据此提示用户。
 final ValueNotifier<int> announcementRevision = ValueNotifier<int>(0);
@@ -193,6 +195,25 @@ class AnnouncementRepository {
 
   /// 内置公告：带分类、版本号与日期，重要公告排在最前。
   static final List<Announcement> _builtIn = <Announcement>[
+    Announcement(
+      id: '2026-11-30-beta-channel',
+      title: '测试版通道上线：先测试再发正式版',
+      category: '更新',
+      publishedAt: DateTime(2026, 11, 30),
+      important: true,
+      markdown: '''
+## 测试版通道说明
+
+从本次更新起，采用「**测试版先行、确认稳定后再发正式版**」的发布流程。
+
+- 设置 → 下载源 → **测试版（Beta）**：优先体验最新改动
+- 测试版确认无问题后，才会同步到**正式版**通道
+- 想回到稳定版本，切回 **CNB / GitHub** 正式源即可
+
+### 反馈
+测试中发现任何问题，请带上「我的 → 设置 → 运行日志」通过仓库 Issue 反馈。
+''',
+    ),
     Announcement(
       id: '2026-11-30-v208',
       title: 'Deepseek KRY v2.0.8 发布',

@@ -153,39 +153,75 @@ class NativeBridge {
     }
   }
 
-  /// 检查本地是否已有可用的安装包（大小匹配即认为可复用，避免重复下载）。
-  static Future<({bool exists, bool usable, int size, String path})>
+  /// 检查本地是否已有可用的安装包。
+  ///
+  /// 不再只看文件大小：原生侧会校验 APK 魔数，并在给出 sha256 时比对摘要，
+  /// 避免把加速代理返回的坏包 / HTML 错误页当成可用包。
+  static Future<({bool exists, bool usable, int size, String path, String reason})>
       checkExistingApk(
     String path, {
     int expectedSize = 0,
+    String sha256 = '',
   }) async {
     try {
       final map = await channel.invokeMapMethod<String, dynamic>(
         'checkExistingApk',
-        {'path': path, 'size': expectedSize},
+        {'path': path, 'size': expectedSize, 'sha256': sha256},
       );
       return (
         exists: map?['exists'] == true,
         usable: map?['usable'] == true,
         size: (map?['size'] as num?)?.toInt() ?? 0,
         path: '${map?['path'] ?? ''}',
+        reason: '${map?['reason'] ?? ''}',
       );
     } catch (_) {
-      return (exists: false, usable: false, size: 0, path: '');
+      return (
+        exists: false,
+        usable: false,
+        size: 0,
+        path: '',
+        reason: ''
+      );
+    }
+  }
+
+  /// 安装前对本地安装包做完整性校验（大小 + APK 魔数 + 可选 sha256）。
+  /// 返回 ok=false 时不要用这个包安装。
+  static Future<({bool ok, String reason})> verifyApk(
+    String path, {
+    int expectedSize = 0,
+    String sha256 = '',
+  }) async {
+    try {
+      final map = await channel.invokeMapMethod<String, dynamic>(
+        'verifyApk',
+        {'path': path, 'size': expectedSize, 'sha256': sha256},
+      );
+      return (
+        ok: map?['ok'] == true,
+        reason: '${map?['reason'] ?? ''}',
+      );
+    } catch (_) {
+      return (ok: false, reason: '无法校验安装包');
     }
   }
 
   /// 启动 5 线程分片下载（支持断点续传），返回任务 id。
+  ///
+  /// [sha256] 非空时原生侧会在复用/完成时使用摘要校验，坏包直接判失败。
   static Future<String?> startMultiDownload({
     required String url,
     required String path,
     int size = 0,
+    String sha256 = '',
   }) async {
     try {
       final id = await channel.invokeMethod<String>('startMultiDownload', {
         'url': url,
         'path': path,
         'size': size,
+        'sha256': sha256,
       });
       appLog.info('Download', '已提交 5 线程下载任务 $id', url);
       return id;

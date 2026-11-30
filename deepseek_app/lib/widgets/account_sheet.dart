@@ -18,16 +18,21 @@ class AccountSheet extends StatelessWidget {
   /// 登出所有设备后要把外层也切回登录页。
   final VoidCallback onLoggedOut;
 
+  /// 退出本机登录（只影响这台设备），切回登录页。
+  final VoidCallback onLogout;
+
   const AccountSheet({
     super.key,
     required this.profile,
     required this.onLoggedOut,
+    required this.onLogout,
   });
 
   static void show(
     BuildContext context, {
     required UserProfile profile,
     required VoidCallback onLoggedOut,
+    required VoidCallback onLogout,
   }) {
     showModalBottomSheet(
       context: context,
@@ -36,8 +41,34 @@ class AccountSheet extends StatelessWidget {
       builder: (_) => AccountSheet(
         profile: profile,
         onLoggedOut: onLoggedOut,
+        onLogout: onLogout,
       ),
     );
+  }
+
+  Future<void> _confirmLogout(BuildContext context) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('退出登录'),
+        content: const Text('将清除本机登录凭证并回到登录页，确定退出吗？'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('退出'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true) return;
+    await deepSeekApi.logout();
+    if (!context.mounted) return;
+    Navigator.pop(context);
+    onLogout();
   }
 
   @override
@@ -121,6 +152,13 @@ class AccountSheet extends StatelessWidget {
                       ),
                     );
                   },
+                ),
+                const Divider(height: 1),
+                ListTile(
+                  leading: const Icon(Icons.logout, color: AppColors.danger),
+                  title: const Text('退出登录'),
+                  subtitle: const Text('只退出本机，不影响其它设备'),
+                  onTap: () => _confirmLogout(context),
                 ),
               ]),
             ),

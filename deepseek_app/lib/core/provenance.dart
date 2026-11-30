@@ -15,7 +15,8 @@ class Provenance {
   static const String appName = 'Deepseek KRY';
 
   /// 应用版本，需与 pubspec.yaml 的 version 字段保持一致。
-  static const String appVersion = '2.0.8';
+  /// 当前为测试版，确认稳定后再发正式版并同步更新此处。
+  static const String appVersion = '2.0.9-beta.1';
 
   /// 版权所有者，同时是仓库所有者。
   static const String owner = 'YOYOFeelings';

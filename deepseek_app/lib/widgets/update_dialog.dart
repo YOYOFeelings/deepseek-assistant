@@ -18,6 +18,11 @@ import '../core/update_service.dart';
 import 'md3_select.dart';
 
 /// 检查更新入口。手动检查时，没有新版本也会给一句明确反馈。
+///
+/// 判断顺序：先检测是否有新版本 → 有新版本再校验本地已下载的安装包是否可用
+/// （大小 + APK 魔数 + sha256），可用则直接进「安装」态，否则才进入下载流程。
+/// 把可用性判断放在这里而不是下载弹窗里，是为了避免用户点开弹窗后
+/// 又要等一次校验、也避免坏包被当成「已下载」。
 Future<void> checkForUpdate(BuildContext context, {bool manual = false}) async {
   final messenger = ScaffoldMessenger.of(context);
   if (manual) {
@@ -36,10 +41,26 @@ Future<void> checkForUpdate(BuildContext context, {bool manual = false}) async {
       return;
     }
     if (!context.mounted) return;
+
+    // 检测阶段就校验本地包是否可用，结果传给弹窗直接决定「下载 / 安装」。
+    final fileName = 'DeepseekKRY-${info.version}.apk';
+    final existing = await NativeBridge.checkExistingApk(
+      fileName,
+      expectedSize: info.apkSize,
+      sha256: info.apkSha256,
+    );
+    if (!context.mounted) return;
+    if (existing.usable) {
+      appLog.info('Update', '检测更新时发现本地安装包可复用', existing.path);
+    }
+
     await showDialog<void>(
       context: context,
       barrierDismissible: !manual,
-      builder: (_) => UpdateDialog(info: info),
+      builder: (_) => UpdateDialog(
+        info: info,
+        readyPath: existing.usable ? existing.path : null,
+      ),
     );
   } on UpdateException catch (e) {
     appLog.warn('Update', '检查更新失败：${e.message}');
@@ -58,7 +79,14 @@ Future<void> checkForUpdate(BuildContext context, {bool manual = false}) async {
 class UpdateDialog extends StatefulWidget {
   final ReleaseInfo info;
 
-  const UpdateDialog({super.key, required this.info});
+  /// 检测更新阶段已校验通过的本地安装包路径；非空则直接进入「安装」态。
+  final String? readyPath;
+
+  const UpdateDialog({
+    super.key,
+    required this.info,
+    this.readyPath,
+  });
 
   @override
   State<UpdateDialog> createState() => _UpdateDialogState();
@@ -83,6 +111,17 @@ class _UpdateDialogState extends State<UpdateDialog> {
   String? _error;
   bool _downloaded = false;
   String _localPath = '';
+
+  @override
+  void initState() {
+    super.initState();
+    // 检测更新阶段已确认本地包可用，直接进「安装」态，不再重复校验。
+    final ready = widget.readyPath;
+    if (ready != null && ready.isNotEmpty) {
+      _downloaded = true;
+      _localPath = ready;
+    }
+  }
 
   @override
   void dispose() {
@@ -129,23 +168,9 @@ class _UpdateDialogState extends State<UpdateDialog> {
       _lastTick = DateTime.now();
     });
 
-    // 先查本地：已下过且大小匹配的安装包直接复用，不再重复下载。
-    // 这也是「划掉后台重进还要重新下」的根治点。
-    final existing = await NativeBridge.checkExistingApk(
-      _fileName,
-      expectedSize: widget.info.apkSize,
-    );
-    if (!mounted) return;
-    if (existing.usable) {
-      setState(() {
-        _downloading = false;
-        _downloaded = true;
-        _localPath = existing.path;
-      });
-      appLog.info('Update', '复用本地安装包', existing.path);
-      return;
-    }
-
+    // 本地包是否可用已在「检测更新」阶段判断过；这里只负责下载。
+    // 可用性判断前移的好处：弹窗打开即是准确的「下载 / 安装」态，
+    // 不会因为坏包在页面里临时校验失败而反复横跳。
     setState(() => _downloading = true);
 
     // 订阅原生 5 线程下载的进度推送。
@@ -156,6 +181,7 @@ class _UpdateDialogState extends State<UpdateDialog> {
       url: url,
       path: _fileName,
       size: widget.info.apkSize,
+      sha256: widget.info.apkSha256,
     );
     if (!mounted) return;
     if (id == null) {
@@ -274,6 +300,23 @@ class _UpdateDialogState extends State<UpdateDialog> {
   }
 
   Future<void> _install() async {
+    // 安装前最后一道完整性校验：大小 + APK 魔数 + sha256。
+    // 加速代理偶尔返回错误内容，必须在唤起安装器前拦下来。
+    final verified = await NativeBridge.verifyApk(
+      _localPath,
+      expectedSize: widget.info.apkSize,
+      sha256: widget.info.apkSha256,
+    );
+    if (!mounted) return;
+    if (!verified.ok) {
+      setState(() {
+        _downloaded = false;
+        _localPath = '';
+        _error = '安装包校验失败（${verified.reason}），请换一条线路重新下载';
+      });
+      return;
+    }
+
     final ok = await NativeBridge.installApk(_localPath);
     if (!mounted) return;
     if (!ok) {

@@ -37,6 +37,12 @@ class _HomeShellState extends State<HomeShell> {
 
   Timer? _updateTimer;
 
+  /// 内容向下滚动时隐藏悬浮导航栏，向上滚动时恢复。
+  bool _navHidden = false;
+
+  /// 上一次的滚动像素，用于判断滚动方向（优先于已废弃的 notification.direction）。
+  double _lastScrollPixels = 0;
+
   @override
   void initState() {
     super.initState();
@@ -68,12 +74,39 @@ class _HomeShellState extends State<HomeShell> {
 
   void _selectPage(int index) {
     if (index == _currentIndex) return;
-    setState(() => _currentIndex = index);
+    setState(() {
+      _currentIndex = index;
+      _navHidden = false;
+    });
     _pageController.animateToPage(
       index,
       duration: const Duration(milliseconds: 320),
       curve: Curves.easeOutCubic,
     );
+  }
+
+  /// 监听任意子页的滚动，驱动悬浮导航栏隐藏/恢复。
+  bool _onScrollNotification(ScrollNotification notification) {
+    if (notification is ScrollUpdateNotification) {
+      final pixels = notification.metrics.pixels;
+      final delta = pixels - _lastScrollPixels;
+      _lastScrollPixels = pixels;
+      // pixels 变大 = 手指向上滑 / 内容上移 → 隐藏；
+      // pixels 变小 = 手指向下滑 / 内容下移 → 恢复。
+      // 用小阈值过滤列表回弹时的微小抖动。
+      if (delta > 6 && !_navHidden) {
+        setState(() => _navHidden = true);
+      } else if (delta < -6 && _navHidden) {
+        setState(() => _navHidden = false);
+      }
+    }
+    // 返回 false 让子页继续处理自己的滚动。
+    return false;
+  }
+
+  void _onPositionChanged(GlassNavPosition position) {
+    appPrefs.navBarPosition = position;
+    appPrefs.save();
   }
 
   static const List<NavigationDestination> _destinations = [
@@ -110,20 +143,43 @@ class _HomeShellState extends State<HomeShell> {
       valueListenable: navBarStyleNotifier,
       builder: (context, style, _) {
         final glass = style == 'glass';
+        final bottomPad = MediaQuery.viewPaddingOf(context).bottom;
         return Scaffold(
-          // 悬浮样式下让页面延伸到栏后面，玻璃才能透出下层内容。
+          // 悬浮样式下页面延伸到栏后面，玻璃才能透出下层内容。
           extendBody: glass,
-          body: PageView(
-            controller: _pageController,
-            physics: const NeverScrollableScrollPhysics(),
-            children: _pages,
+          body: NotificationListener<ScrollNotification>(
+            onNotification: glass ? _onScrollNotification : null,
+            child: Stack(
+              children: [
+                PageView(
+                  controller: _pageController,
+                  physics: const NeverScrollableScrollPhysics(),
+                  children: [
+                    for (final page in _pages)
+                      Padding(
+                        // 悬浮栏浮在页面上，给底部留出空间，
+                        // 保证「我的」页最后一个退出登录卡片能完整滚出来点到。
+                        padding: EdgeInsets.only(
+                          bottom: glass ? 96 + bottomPad : 0,
+                        ),
+                        child: page,
+                      ),
+                  ],
+                ),
+                if (glass)
+                  GlassNavBar(
+                    selectedIndex: _currentIndex,
+                    onDestinationSelected: _selectPage,
+                    destinations: _destinations,
+                    hidden: _navHidden,
+                    position: appPrefs.navBarPosition,
+                    onPositionChanged: _onPositionChanged,
+                  ),
+              ],
+            ),
           ),
           bottomNavigationBar: glass
-              ? GlassNavBar(
-                  selectedIndex: _currentIndex,
-                  onDestinationSelected: _selectPage,
-                  destinations: _destinations,
-                )
+              ? null
               : NavigationBar(
                   selectedIndex: _currentIndex,
                   onDestinationSelected: _selectPage,

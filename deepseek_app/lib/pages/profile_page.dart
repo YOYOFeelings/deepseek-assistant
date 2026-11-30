@@ -90,6 +90,7 @@ class _ProfilePageState extends State<ProfilePage> {
       context,
       profile: profile,
       onLoggedOut: widget.onLogout,
+      onLogout: widget.onLogout,
     );
   }
 

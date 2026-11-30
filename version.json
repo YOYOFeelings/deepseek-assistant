@@ -1,17 +1,17 @@
 {
-  "tag_name": "v2.0.8",
-  "name": "Deepseek KRY v2.0.8",
-  "body": "v2.0.8 更新\n\n- 修复充值下单失败：金额改回官方要求的整数元，解决 INVALID_AMOUNT\n- 修复检查更新失败：CNB 版本清单改为匿名可读，不再依赖需登录的 Releases API",
+  "tag_name": "v2.0.9-beta.1",
+  "name": "Deepseek KRY v2.0.9-beta.1（测试版）",
+  "body": "v2.0.9-beta.1 测试版（先验证，确认稳定后再发正式版）\n\n- 修复加速下载导致安装失败：不支持分片的线路自动回退，坏包一律拦截\n- 安装包完整性校验（大小 + APK 魔数 + SHA-256），损坏包不再被当成可用\n- 判断顺序调整：检测更新时先校验本地包能否用，再决定下载或安装\n- 悬浮导航栏重做：长按可拖拽、松手吸边，上下滑动自动隐藏/显示（带动画）\n- 退出登录恢复：账号管理弹窗重新加入退出入口，并修复被导航栏遮挡的问题\n- 公告改为在线拉取并缓存，不再只有内置内容",
   "html_url": "https://cnb.cool/YOYOFeelings/deepseek-assistant/-/releases",
-  "published_at": "2026-11-30T06:05:00Z",
+  "published_at": "2026-11-30T07:05:00Z",
   "draft": false,
-  "prerelease": false,
+  "prerelease": true,
   "assets": [
     {
-      "name": "Deepseek-KRY-v2.0.8.apk",
-      "size": 57313970,
-      "sha256": "d8f9a3b5d07d643a8a4b1bee877a45e79ae16aa8eee53db0a214d627d0c32bb9",
-      "browser_download_url": "https://cnb.cool/YOYOFeelings/deepseek-assistant/-/releases/download/v2.0.8/Deepseek-KRY-v2.0.8.apk"
+      "name": "Deepseek-KRY-v2.0.9-beta.1.apk",
+      "size": 57477898,
+      "sha256": "66e1bd8aafff094c06d7a09ff7463b478bb5af8724f72447a3257a4b938d6f3b",
+      "browser_download_url": "https://cnb.cool/YOYOFeelings/deepseek-assistant/-/releases/download/v2.0.9-beta.1/Deepseek-KRY-v2.0.9-beta.1.apk"
     }
   ]
 }
